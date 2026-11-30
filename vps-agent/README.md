@@ -524,6 +524,20 @@ swap and disk space per mount**, plus how long since the last boot. It shows
 in Health → Server speed beside the request timings, and the disk, memory and
 load alerts hang off it. The protocol is `sdk/protocols/resources.md`.
 
+**The machine's name** on the dashboard (the Machine tabs, All systems,
+Updates) is the server's hostname, read on every send. A new cloud server
+often has its provider's name, such as `ubuntu-4gb-nbg1-2`. To give it a name of
+your own:
+
+1. `sudo hostnamectl set-hostname web-1`
+2. `sudo sed -i 's/OLD-NAME/web-1/g' /etc/hosts` (otherwise sudo warns it
+   can't resolve the host)
+3. `sudo systemctl restart analytics-agent`
+
+The new name shows within five minutes. The old one keeps its past readings
+and is marked "Stopped reporting" after 11 minutes; remove it there if you
+don't want it listed.
+
 This is what you would otherwise install node_exporter, Prometheus and Grafana
 for. The request timings say how the requests went; this says whether the box
 can still serve them.
