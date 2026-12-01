@@ -17,8 +17,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-const SITE_ANALYTICS_TRACKER_VERSION = '1.0.102';
-const SITE_ANALYTICS_TRACKER_INTEGRITY = 'sha384-L7m6HEju9sjT4k1BCs9qECOQUN/Yfshs+Zgaosa37K6QSvrgdkDIOhpSTbiV1RHA';
+const SITE_ANALYTICS_TRACKER_VERSION = '1.0.103';
+const SITE_ANALYTICS_TRACKER_INTEGRITY = 'sha384-5LyvRVFVGlDg6wUyli7Xn4HBStphG8qaFaKnvqEZmy7y4yJRV+qODnKA534pGTzx';
 const SITE_ANALYTICS_RELEASE_KEYS = array();
 
 // The release a tracker-release.json body names for $major, as
