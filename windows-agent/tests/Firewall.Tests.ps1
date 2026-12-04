@@ -107,6 +107,11 @@ Describe 'what the firewall should block' {
         $plan = Get-Plan 'block' @{ origin = @{ only = @('173.245.48.0/20', '192.0.2.0/24') } }
         @($plan.origin.only | Where-Object { $_.F -eq 4 -and $_.S -eq (ConvertTo-IpRange '192.0.2.0/24').S }).Count | Should -Be 0
     }
+    It "keeps every one of Cloudflare's ranges, neighbours merged or not" {
+        $plan = Get-Plan 'block' @{ origin = @{ only = @(Get-CloudflareRanges) } }
+        $edge = @(Merge-IpRanges @(Get-CloudflareRanges | ForEach-Object { ConvertTo-IpRange $_ }))
+        @($plan.origin.only).Count | Should -Be ($edge.Count + 1)  # + allow
+    }
     It "has the protocol's copy of Cloudflare's ranges" {
         $script:CloudflareRanges | Should -Be @(Get-CloudflareRanges)
     }

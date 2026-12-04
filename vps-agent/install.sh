@@ -83,6 +83,9 @@ if [ -z "$backend" ]; then
 fi
 
 webroot="${ANALYTICS_WEBROOT:-}"
+# Given, it replaces the folders an earlier install's config lists; guessed, it doesn't.
+webroot_given=0
+[ -z "$webroot" ] || webroot_given=1
 if [ -z "$webroot" ]; then
   for dir in /var/www/html /usr/share/nginx/html /var/www; do
     if [ -d "$dir" ]; then webroot="$dir"; break; fi
@@ -117,16 +120,32 @@ install -m 0755 "$tmp" /usr/local/bin/analytics-agent
 install -m 0644 "$service" /etc/systemd/system/analytics-agent.service
 
 umask 077
-ANALYTICS_SITE_ID="$ANALYTICS_SITE_ID" ANALYTICS_SECRET="$secret" ANALYTICS_ENDPOINT="$endpoint" ANALYTICS_BACKEND="$backend" ANALYTICS_WEBROOT="$webroot" \
-python3 -c 'import json, os; print(json.dumps({"site_id": os.environ["ANALYTICS_SITE_ID"], "secret": os.environ["ANALYTICS_SECRET"], "endpoint": os.environ["ANALYTICS_ENDPOINT"], "backend": os.environ["ANALYTICS_BACKEND"], "files_roots": [r.strip() for r in os.environ["ANALYTICS_WEBROOT"].split(",") if r.strip()]}, indent=2))' \
-  > /etc/analytics-agent.json
+# An upgrade keeps everything an earlier install's config holds beyond these
+# (services, databases, backups, other sites, allow_restore...).
+ANALYTICS_SITE_ID="$ANALYTICS_SITE_ID" ANALYTICS_SECRET="$secret" ANALYTICS_ENDPOINT="$endpoint" ANALYTICS_BACKEND="$backend" ANALYTICS_WEBROOT="$webroot" ANALYTICS_WEBROOT_GIVEN="$webroot_given" \
+python3 -c '
+import json, os
+try:
+    config = json.load(open("/etc/analytics-agent.json"))
+except Exception:
+    config = {}
+if not isinstance(config, dict):
+    config = {}
+config.update({"site_id": os.environ["ANALYTICS_SITE_ID"], "secret": os.environ["ANALYTICS_SECRET"], "endpoint": os.environ["ANALYTICS_ENDPOINT"], "backend": os.environ["ANALYTICS_BACKEND"]})
+roots = [r.strip() for r in os.environ["ANALYTICS_WEBROOT"].split(",") if r.strip()]
+if os.environ["ANALYTICS_WEBROOT_GIVEN"] == "1" or "files_roots" not in config:
+    config["files_roots"] = roots
+print(json.dumps(config, indent=2))' > /etc/analytics-agent.json.new
+mv /etc/analytics-agent.json.new /etc/analytics-agent.json
 chmod 600 /etc/analytics-agent.json
 
 echo "Fetching the rules once..."
 /usr/local/bin/analytics-agent once || fail "the first run failed (see above); nothing was started"
 
 systemctl daemon-reload
-systemctl enable --now analytics-agent >/dev/null
+# restart, not enable --now: on an upgrade the old copy would keep running.
+systemctl enable analytics-agent >/dev/null
+systemctl restart analytics-agent
 echo "Done: analytics-agent is running ($backend)."
 if [ -n "$webroot" ]; then
   echo "Watching the files in $webroot: the first check (within a minute) is the accepted version."

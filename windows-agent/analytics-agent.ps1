@@ -937,7 +937,9 @@ function Get-AgentPlan {
     if (Test-IsMap $origin) {
         # Only Cloudflare's own ranges: whoever controls the answer can't lock
         # the site to addresses of their choosing.
-        $edge = @($script:CloudflareRanges | ForEach-Object { ConvertTo-IpRange $_ })
+        # Merged like `only` is, or two neighbouring ranges (104.16.0.0/13 and
+        # 104.24.0.0/14) would make one that no single edge range holds.
+        $edge = @(Merge-IpRanges @($script:CloudflareRanges | ForEach-Object { ConvertTo-IpRange $_ }))
         $only = @(@(Get-Networks (Get-Prop $origin 'only')) | Where-Object { $r = $_; @($edge | Where-Object { $_.F -eq $r.F -and $_.S -le $r.S -and $_.E -ge $r.E }).Count -gt 0 })
         # An empty list would shut every visitor out but `allow`: a broken
         # answer, not a lock, so it fails open.
