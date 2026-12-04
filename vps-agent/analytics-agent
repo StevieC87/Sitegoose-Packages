@@ -157,7 +157,7 @@ import zipfile
 import zlib
 from datetime import datetime, timezone
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 CONFIG_FILE = os.environ.get("ANALYTICS_AGENT_CONFIG", "/etc/analytics-agent.json")
 DEFAULTS = {
     "site_id": "",
@@ -3809,6 +3809,14 @@ class Files:
 # hashes, sizes, times, key fingerprints and short values only.
 
 POSTURE_EVERY = 24 * 3600
+# After a start (a reboot, an update), a report this soon: what the server
+# runs now, not what it ran before. Not when the last one is under
+# POSTURE_START_GAP old, so an agent restarting over and over doesn't report
+# each time.
+POSTURE_START_DELAY = 120
+POSTURE_START_GAP = 3600
+# How long the backend keeps a "Report now" request open (reportNow.js WAIT_MS).
+POSTURE_REQUEST_OPEN = 15 * 60
 POSTURE_MAX_ENTRIES = 30000
 POSTURE_MAX_DEPTH = 6
 POSTURE_MAX_PERM_CHECKS = 3000
@@ -4687,6 +4695,33 @@ class Posture:
             self.packages_at = state.get("packages_at", 0)
         except (OSError, ValueError, AttributeError):
             pass
+        # "Report now" on the dashboard (sdk/protocols/posture.md): the id the
+        # resources answer carries, reported once each time it changes. The
+        # first answer after a start only sets it, as the start report covers
+        # it, unless that was skipped and the last report is older than any
+        # request still open could be.
+        self.request = None
+        self.request_seen = False
+        self.asked = False
+
+    def started(self, now=None):
+        """The agent has just started: report soon, unless it reported lately."""
+        now = time.time() if now is None else now
+        if now - self.sent_at >= POSTURE_START_GAP:
+            self.next_at = min(self.next_at, now + POSTURE_START_DELAY)
+
+    def answered(self, answer):
+        """What a resources answer for this site says about "Report now"."""
+        asked = answer.get("posture_report")
+        asked = asked if isinstance(asked, str) and re.fullmatch(r"[a-f0-9]{24}", asked) else None
+        if not self.request_seen:
+            self.request_seen = True
+            self.request = asked
+            if asked and time.time() - self.sent_at >= POSTURE_REQUEST_OPEN:
+                self.asked = True
+        elif asked and asked != self.request:
+            self.request = asked
+            self.asked = True
 
     def save(self):
         fd, tmp = tempfile.mkstemp(dir=self.config["state_dir"])
@@ -4699,6 +4734,8 @@ class Posture:
         """Reports now (`body`: a report already made, so the CLI doesn't walk
         the web folder twice). Returns the checks that failed."""
         with self.lock:
+            # Asked again while this one runs: that's one more report, after.
+            self.asked = False
             changed = package_db_changed_at()
             body = body or posture_report(self.config)
             status, _, raw = request(self.config, "POST", "/events/posture", body=body)
@@ -4722,7 +4759,7 @@ class Posture:
 
     def due(self):
         now = time.time()
-        if now >= self.next_at:
+        if now >= self.next_at or self.asked:
             return True
         # Packages were installed or updated since the last report: report
         # again once the package manager has been quiet a few minutes (an
@@ -5221,6 +5258,8 @@ class Resources:
         # The disk-usage job, told what each answer says ("scan now", the
         # module's switch); main() sets it.
         self.disk = None
+        # site ID (lower case) -> its Posture, for "Report now" in the answers.
+        self.postures = {}
         self.last_cpu = cpu_fields(reader("/proc/stat"))
         self.last_disk = disk_counters(reader("/proc/diskstats"))
         self.last_net = net_counters(reader("/proc/net/dev"))
@@ -5285,6 +5324,9 @@ class Resources:
                     answer = {}
                 if self.disk is not None:
                     self.disk.answered(site["site_id"], answer)
+                posture = self.postures.get(site["site_id"].lower())
+                if posture is not None:
+                    posture.answered(answer)
                 self.post_every = max(60, int(answer.get("every") or RESOURCES_POST_EVERY))
                 if answer.get("enabled") is False:
                     if self.enabled:
@@ -12014,8 +12056,11 @@ def main():
     signal.signal(signal.SIGINT, stop)
     files = [Files(site) for site in file_sites(config)]
     checks = [Posture(site) for site in posture_sites(config)]
+    for job in checks:
+        job.started()
     resources = Resources(config)
     resources.disk = DiskUsage(config)
+    resources.postures = {job.config["site_id"].lower(): job for job in checks}
     resources.start()
     resources.disk.start()
     Services(config).start()

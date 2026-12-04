@@ -701,6 +701,77 @@ class OsPackages(unittest.TestCase):
                 self.assertFalse(checks.due())
 
 
+class ReportNow(unittest.TestCase):
+    def posture(self):
+        return agent.Posture({"state_dir": tempfile.mkdtemp(), "site_id": "s"})
+
+    def test_a_start_reports_soon_unless_it_reported_lately(self):
+        now = 1_800_000_000
+        checks = self.posture()
+        checks.next_at, checks.sent_at = now + 20 * 3600, now - 4 * 3600
+        checks.started(now)
+        self.assertEqual(checks.next_at, now + agent.POSTURE_START_DELAY)
+        # Restarting over and over: the last report stands.
+        checks.next_at, checks.sent_at = now + 20 * 3600, now - 600
+        checks.started(now)
+        self.assertEqual(checks.next_at, now + 20 * 3600)
+
+    def test_reports_once_each_time_the_id_changes_never_on_the_first_answer(self):
+        checks = self.posture()
+        checks.next_at = checks.sent_at = checks.packages_at = 4_000_000_000
+        with mock.patch.object(agent, "package_db_changed_at", lambda: 0):
+            checks.answered({"posture_report": "a" * 24})
+            self.assertFalse(checks.due())
+            checks.answered({"posture_report": "a" * 24})
+            self.assertFalse(checks.due())
+            checks.answered({"posture_report": "b" * 24})
+            self.assertTrue(checks.due())
+            # Anything that isn't an id is ignored.
+            checks.asked = False
+            checks.answered({"posture_report": "$(reboot)"})
+            checks.answered({})
+            self.assertFalse(checks.due())
+
+    def test_restarted_while_asked_it_still_answers_unless_it_just_reported(self):
+        checks = self.posture()
+        checks.next_at = 4_000_000_000
+        with mock.patch.object(agent, "package_db_changed_at", lambda: 0):
+            checks.sent_at = agent.time.time() - 600
+            checks.answered({"posture_report": "a" * 24})
+            self.assertFalse(checks.due())
+            fresh = self.posture()
+            fresh.next_at, fresh.sent_at = 4_000_000_000, agent.time.time() - 1800
+            fresh.answered({"posture_report": "a" * 24})
+            self.assertTrue(fresh.due())
+
+    def test_an_ask_during_a_report_is_one_more_report(self):
+        checks = self.posture()
+        checks.request_seen, checks.request = True, "a" * 24
+        checks.answered({"posture_report": "b" * 24})
+        body = {"checks": []}
+        with mock.patch.object(agent, "request", lambda *a, **k: (200, {}, b'{"every": 86400}')), \
+                mock.patch.object(agent, "package_db_changed_at", lambda: 0):
+            checks.run(body)
+            self.assertFalse(checks.asked)
+            checks.answered({"posture_report": "c" * 24})
+            self.assertTrue(checks.due())
+
+    def test_the_resources_answer_reaches_its_own_sites_posture(self):
+        config = {"state_dir": tempfile.mkdtemp(), "site_id": "S1", "secret": "x", "sites": [], "backend": "http://x"}
+        resources = agent.Resources.__new__(agent.Resources)
+        resources.lock = agent.threading.Lock()
+        resources.rows = {1: {"minute": 1}}
+        resources.sites = [config]
+        resources.disk = None
+        resources.enabled = True
+        checks = self.posture()
+        checks.request_seen, checks.request = True, None
+        resources.postures = {"s1": checks}
+        with mock.patch.object(agent, "request", lambda *a, **k: (202, {}, json.dumps({"posture_report": "d" * 24}).encode())):
+            resources.post()
+        self.assertTrue(checks.asked)
+
+
 class ContainersAndRestarts(unittest.TestCase):
     """Packages inside containers, read from their files, and services still
     running a library an update replaced."""
@@ -1324,7 +1395,7 @@ class AppsReporting(unittest.TestCase):
         path, body = self.sent[0]
         self.assertEqual(path, "/events/apps")
         self.assertEqual((body["v"], body["client"]), (1, "vps-agent/" + agent.VERSION))
-        self.assertEqual(agent.VERSION, "0.10.0")
+        self.assertEqual(agent.VERSION, "0.11.0")
         for minutes in (1, 5, 10, 30):
             job.tick(t + minutes * 60)
         self.assertEqual(len(self.sent), 1, "nothing changed")

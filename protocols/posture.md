@@ -36,8 +36,10 @@ version.
 
 ## When
 
-Once soon after start (a couple of minutes, in the background), then every
-`every` seconds from the last answer (a day by default). Never in a visitor's
+Once soon after start (a couple of minutes, in the background; the agent
+skips it when its last report is under an hour old, so a restart loop doesn't
+report each time), then every `every` seconds from the last answer (a day by
+default). Never in a visitor's
 request, and never more work than the file check already does: the lists below
 are capped, and a client that can't answer something leaves the check out or
 sends it as `unknown` rather than guessing.
@@ -167,6 +169,15 @@ posture either, and the answer says `enabled: false`.
   (`/var/lib/dpkg/status`, the rpm database, `/lib/apk/db/installed`) or a
   container is created or removed (`/var/lib/docker/containers`): once that
   has been quiet five minutes, and at most once an hour.
+
+**Report now** (agent 0.11.0 on). The dashboard's Security check can set
+`user_sites.posture_report_request` (backend `security/reportNow.js`). While
+that request is open, the collector's answer to every resources report
+(`resources.md`, every five minutes) carries `"posture_report": "<id>"`, 24
+hex characters. The agent reports once each time the id changes. It never acts
+on the first id it sees after a start, which the start report covers, and the
+collector stops sending the id once the backend closes the request, so an old
+click is never answered. The id asks for this report sooner and nothing else.
 
 The answer (`200`): `{ "v": 1, "enabled": true, "every": 86400 }`.
 `enabled: false`: software inventory is off on the dashboard (or not in the

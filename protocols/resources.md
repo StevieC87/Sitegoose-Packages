@@ -329,6 +329,9 @@ Rules, each for a reason that cost something to learn:
   letters, digits, `-` and `_`; anything else is stored as `''`.
 
 The answer (`202`): `{ "v": 1, "enabled": true, "every": 300, "stored": 2 }`.
+It can also carry `disk_scan` (`disk-usage.md`, "Scan now") and
+`posture_report` (`posture.md`, "Report now"), each an id the agent acts on once
+when it changes. The `enabled: false` answer carries `posture_report` too.
 `200` with `{ "v": 1, "enabled": false, "every": 300 }` when the owner turned
 the module off. `400` for a bad site ID or no valid rows, `401` for bad
 credentials, `429` with `Retry-After` over the rate limit, `503` with
