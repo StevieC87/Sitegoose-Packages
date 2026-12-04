@@ -1060,5 +1060,62 @@ class SynCookies(unittest.TestCase):
         self.assertEqual(self.check(""), [])
 
 
+class AutoUpdates(unittest.TestCase):
+    def check(self, files):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        for name, text in files.items():
+            with open(os.path.join(folder, name), "w") as f:
+                f.write(text)
+        read = agent.read_text
+        with mock.patch.object(agent, "read_text", lambda path, limit=65536: "" if path == "/etc/apt/apt.conf" else read(path, limit)):
+            return agent.apt_unattended_upgrades(folder)
+
+    def test_ubuntu_default_is_on(self):
+        self.assertTrue(self.check({"20auto-upgrades": 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n'}))
+
+    def test_other_file_and_block_syntax(self):
+        self.assertTrue(self.check({"10periodic": 'APT { Periodic { Unattended-Upgrade "always"; }; };\n'}))
+
+    def test_last_file_wins_and_zero_is_off(self):
+        self.assertFalse(self.check({"10periodic": 'APT::Periodic::Unattended-Upgrade "1";\n',
+                                     "99off": 'APT::Periodic::Unattended-Upgrade "0";\n'}))
+
+    def test_comments_and_options_dont_count(self):
+        self.assertFalse(self.check({"50unattended-upgrades": '// APT::Periodic::Unattended-Upgrade "1";\nUnattended-Upgrade::Mail "";\n'}))
+
+    def test_nothing_set_is_off(self):
+        self.assertFalse(self.check({}))
+
+
+class AutoUpdatesInstalled(unittest.TestCase):
+    def check(self, fn, present, conf=""):
+        exists = lambda path: path in present
+        with mock.patch.object(agent.os.path, "exists", exists), mock.patch.object(agent.os.path, "isdir", lambda p: p == "/run/systemd/system"), \
+                mock.patch.object(agent, "apt_unattended_upgrades", lambda: True), \
+                mock.patch.object(agent, "read_text", lambda path, limit=65536: conf):
+            return fn()
+
+    wants = agent.TIMERS_WANTED + "/"
+
+    def test_debian_needs_the_package_and_the_timer(self):
+        both = {"/usr/bin/unattended-upgrade", self.wants + "apt-daily-upgrade.timer"}
+        self.assertTrue(self.check(agent.auto_updates_debian, both))
+        self.assertFalse(self.check(agent.auto_updates_debian, {"/usr/bin/unattended-upgrade"}))
+        self.assertFalse(self.check(agent.auto_updates_debian, {self.wants + "apt-daily-upgrade.timer"}))
+
+    def test_dnf_install_timer_installs(self):
+        self.assertTrue(self.check(agent.auto_updates_dnf, {self.wants + "dnf-automatic-install.timer"}))
+
+    def test_dnf_timer_only_downloads_by_default(self):
+        timer = {self.wants + "dnf-automatic.timer"}
+        self.assertFalse(self.check(agent.auto_updates_dnf, timer, "[commands]\napply_updates = no\n"))
+        self.assertFalse(self.check(agent.auto_updates_dnf, timer, "[commands]\n# apply_updates = yes\n"))
+        self.assertTrue(self.check(agent.auto_updates_dnf, timer, "[commands]\napply_updates = yes\n"))
+
+    def test_nothing_enabled(self):
+        self.assertFalse(self.check(agent.auto_updates_dnf, set(), "apply_updates = yes\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

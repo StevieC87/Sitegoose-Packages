@@ -3838,6 +3838,56 @@ def read_text(path, limit=65536):
         return ""
 
 
+def apt_unattended_upgrades(folder="/etc/apt/apt.conf.d"):
+    """Whether APT::Periodic::Unattended-Upgrade is on. apt reads apt.conf and
+    then the folder's files in name order, and the last setting wins; Ubuntu
+    puts it in 20auto-upgrades, others in 10periodic or a file of their own.
+    "0" is off; "1", a number of days or "always" is on."""
+    names = []
+    try:
+        names = sorted(n for n in os.listdir(folder) if re.match(r"^[A-Za-z0-9_.-]+$", n) and
+                       ("." not in n or n.endswith(".conf")))
+    except OSError:
+        pass
+    value = None
+    for path in ["/etc/apt/apt.conf"] + [os.path.join(folder, n) for n in names]:
+        text = re.sub(r"//[^\n]*|#[^\n]*|/\*.*?\*/", "", read_text(path, 65536), flags=re.S)
+        for found in re.findall(r'Unattended-Upgrade"?\s+"([^"]*)"', text):
+            value = found.strip()
+    return value is not None and value not in ("", "0", "false", "no", "never")
+
+
+TIMERS_WANTED = "/etc/systemd/system/timers.target.wants"
+
+
+def auto_updates_debian():
+    """The setting alone isn't enough: unattended-upgrades has to be
+    installed, and apt-daily-upgrade.timer (what runs it) switched on where
+    systemd runs things. A removed package or a disabled timer installs
+    nothing whatever the setting says."""
+    if not apt_unattended_upgrades() or not os.path.exists("/usr/bin/unattended-upgrade"):
+        return False
+    if os.path.isdir("/run/systemd/system"):
+        return os.path.exists(os.path.join(TIMERS_WANTED, "apt-daily-upgrade.timer"))
+    return True
+
+
+def auto_updates_dnf(conf="/etc/dnf/automatic.conf"):
+    """dnf-automatic-install.timer installs. dnf-automatic.timer does what
+    automatic.conf says, and its apply_updates is "no" unless changed: then
+    it only downloads, and the fixes still wait for someone."""
+    if os.path.exists(os.path.join(TIMERS_WANTED, "dnf-automatic-install.timer")):
+        return True
+    if not os.path.exists(os.path.join(TIMERS_WANTED, "dnf-automatic.timer")):
+        return False
+    apply = None
+    for line in read_text(conf, 65536).splitlines():
+        found = re.match(r"^\s*apply_updates\s*=\s*(\S+)", line)
+        if found:
+            apply = found.group(1).lower()
+    return apply in ("yes", "true", "1", "on")
+
+
 def sshd_settings():
     """sshd_config as a dict of the values that count (the first one sshd
     reads wins), with the Include files Ubuntu and Debian put at the top.
@@ -4542,12 +4592,10 @@ def posture_report(config):
         add("server.ssh_root_login", None if root_login is None else root_login == "yes")
         passwords = sshd.get("passwordauthentication")
         add("server.ssh_password_auth", None if passwords is None else passwords != "no")
-    auto = read_text("/etc/apt/apt.conf.d/20auto-upgrades", 8192)
     if os.path.exists("/etc/debian_version"):
-        add("server.auto_updates", not re.search(r'Unattended-Upgrade"\s+"1"', auto))
+        add("server.auto_updates", not auto_updates_debian())
     elif os.path.exists("/usr/lib/systemd/system/dnf-automatic.timer") or os.path.exists("/usr/lib/systemd/system/dnf-automatic-install.timer"):
-        add("server.auto_updates", not os.path.exists("/etc/systemd/system/timers.target.wants/dnf-automatic.timer")
-            and not os.path.exists("/etc/systemd/system/timers.target.wants/dnf-automatic-install.timer"))
+        add("server.auto_updates", not auto_updates_dnf())
     if os.path.exists("/etc/debian_version"):
         add("server.reboot_required", os.path.exists("/var/run/reboot-required") or os.path.exists("/run/reboot-required"))
     counted = pending_updates()
