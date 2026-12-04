@@ -97,9 +97,14 @@ The answer (`200`):
 
 A file whose scan found signals (it looks hacked) is never taken into the
 baseline from `accept` or `accept_all`; it keeps what was accepted for it
-before. Only accepting on the server itself (`analytics-agent accept`, the
-PHP package's `run(true)`) takes it, so whoever controls this answer can't
-hide a backdoor by accepting it.
+before. Only accepting on the server itself (`analytics-agent accept`,
+`wp site-analytics accept-files` or the plugin's "Accept the files as they
+are now" button, the PHP package's `run(true)`) takes it,
+so whoever controls this answer can't hide a backdoor by accepting it. The
+collector keeps such a file listed whatever was accepted, the dashboard
+offers no Accept for it, and its accept route refuses it with a 409. Only
+the files the scan looked inside count (`MAX_SIGNAL_FILES` changes per scan,
+5,000): past that, a change has no signals and is accepted as any other.
 
 ## POST /events/files/accept (also POST /events/deploy)
 

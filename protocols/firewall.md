@@ -468,7 +468,11 @@ outside the dashboard's own range (`conn_rate` 5-10000, `conn_max`
 `deny`, `banned`, `lists` and `shared` together cover more than an eighth of
 IPv4 (2^29 addresses) or 2^112 of IPv6, all four are ignored for that round.
 None of these is anything the collector sends, so they only matter if the
-answer comes from somewhere else: the site can't be shut off by its rules.
+answer comes from somewhere else. They stop the plain ways to black a site
+out (block everyone, lock it to other addresses). They don't make every
+answer harmless: the tightest settings the dashboard itself allows (page
+limits, a challenge on every page, the lowest flood limits) still reach the
+server as asked.
 
 ### `flood`: limits per address (the server agent only)
 

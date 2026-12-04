@@ -3807,7 +3807,9 @@ class Files:
                 # A file that looks hacked is never accepted from the dashboard,
                 # only by `analytics-agent accept` here: whoever controls the
                 # answer could otherwise hide a backdoor by accepting it.
-                hacked = flagged_files(current) if answer.get("accept_all") or answer.get("accept") else set()
+                # The changes this scan found signals in: an accept only ever
+                # takes in a changed file, and these were read already.
+                hacked = {c["path"] for c in changes if c.get("signals")}
                 refused = set()
                 if answer.get("accept_all"):
                     # A flagged file keeps what was accepted for it before, if anything.

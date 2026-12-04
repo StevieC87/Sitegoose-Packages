@@ -1866,6 +1866,13 @@ function site_analytics_platform_page()
     if (isset($_POST['site_analytics_save'])) {
         check_admin_referer('site_analytics_save');
         $notice = site_analytics_platform_save();
+    } elseif (isset($_POST['site_analytics_accept_files'])) {
+        // The same as `wp site-analytics accept-files`, for a site with no
+        // command line. Here, not on the dashboard: a file that looks hacked
+        // is accepted only on the site itself, by its own administrator.
+        check_admin_referer('site_analytics_accept_files');
+        site_analytics_platform()->checkFiles(true, true);
+        $notice = array('success', 'The files as they are now are the accepted version.');
     }
     $settings = site_analytics_platform_settings();
     // Read fresh: the rules may have just been fetched.
@@ -2039,6 +2046,15 @@ function site_analytics_platform_page()
                 <?php site_analytics_status_card($card[0], $card[1], $card[2], $card[3]); ?>
             <?php endforeach; ?>
         </div>
+
+        <?php if ($ready) : ?>
+            <form method="post" class="sa-panel">
+                <?php wp_nonce_field('site_analytics_accept_files'); ?>
+                <p><strong>File monitoring.</strong> After an update or a deploy, once you have checked the changes in your dashboard are yours, accept the files as they are now.
+                    Files that look hacked can only be accepted here, never from the dashboard.</p>
+                <p><button type="submit" name="site_analytics_accept_files" value="1" class="button">Accept the files as they are now</button></p>
+            </form>
+        <?php endif; ?>
 
         <form method="post">
             <?php wp_nonce_field('site_analytics_save'); ?>
