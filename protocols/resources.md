@@ -274,6 +274,14 @@ Rules, each for a reason that cost something to learn:
 
 - `server_name`: the server's name, as for file integrity and inventory. 100 characters.
 - `runtime`: what the client runs on, e.g. `Node 20.11.1`, `PHP 8.3.6`, `Java 21.0.12.1`, `agent 0.3.0`. 32 characters.
+- `machine_id` (optional, agent 0.12.0 on): 32 lower-case hex characters that
+  stay the same however the server is renamed: the first 32 of
+  `sha256("sitegoose-machine:" + /etc/machine-id)`, never the ID itself. When
+  the same machine reports under a new `server_name`, the old name is retired
+  on every dashboard page until it reports again, so a renamed server leaves
+  no "stopped reporting" behind. Two names taking turns within an hour are
+  machines cloned from one image, and neither is retired. Leave it out when
+  there's no machine-id.
 - `rows`: 1 to **500** samples. Each needs a `minute` within the last 2 days
   (and no more than 5 minutes ahead); it is floored to the minute. A row with
   no readings at all is dropped, and a request left with no valid row is `400`.

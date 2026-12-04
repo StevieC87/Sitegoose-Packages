@@ -102,6 +102,27 @@ Describe 'what the firewall should block' {
         $w = Get-FirewallWanted (Get-Plan 'block' @{ origin = @{ only = @() } }) @() @()
         @($w.Origin).Count | Should -Be 0
     }
+    It "keeps only Cloudflare's ranges in an origin lock" {
+        (Get-Plan 'block' @{ origin = @{ only = @('192.0.2.0/24', '2001:db8::/32') } }).origin | Should -BeNullOrEmpty
+        $plan = Get-Plan 'block' @{ origin = @{ only = @('173.245.48.0/20', '192.0.2.0/24') } }
+        @($plan.origin.only | Where-Object { $_.F -eq 4 -and $_.S -eq (ConvertTo-IpRange '192.0.2.0/24').S }).Count | Should -Be 0
+    }
+    It "has the protocol's copy of Cloudflare's ranges" {
+        $script:CloudflareRanges | Should -Be @(Get-CloudflareRanges)
+    }
+    It 'ignores block lists that cover too much of the internet' {
+        $plan = Get-Plan 'block' @{ deny = @('0.0.0.0/8', '1.0.0.0/8', '2.0.0.0/8', '3.0.0.0/8', '4.0.0.0/8', '5.0.0.0/8', '6.0.0.0/8', '7.0.0.0/8', '8.0.0.0/8', '9.0.0.0/8'); lists = @(11..40 | ForEach-Object { "$_.0.0.0/8" }) }
+        @($plan.deny).Count | Should -Be 0
+        @($plan.list).Count | Should -Be 0
+        $plan = Get-Plan 'block' @{ deny = @('192.0.2.0/24') }
+        @($plan.deny).Count | Should -Be 1
+    }
+    It "leaves off flood limits tighter than the dashboard allows" {
+        $plan = Get-Plan 'block' @{ flood = @{ conn_rate = 1; conn_max = 1; req_rate = 20 } }
+        $plan.flood.conn_rate | Should -BeNullOrEmpty
+        $plan.flood.conn_max | Should -BeNullOrEmpty
+        $plan.flood.req_rate | Should -Be 20
+    }
 }
 
 Describe 'rules in chunks' {

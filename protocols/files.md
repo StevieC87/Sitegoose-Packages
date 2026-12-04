@@ -95,6 +95,12 @@ The answer (`200`):
   baseline takes the file as it is now.
 - `accept_all: true`: the baseline becomes the last scan (a deploy, see below).
 
+A file whose scan found signals (it looks hacked) is never taken into the
+baseline from `accept` or `accept_all`; it keeps what was accepted for it
+before. Only accepting on the server itself (`analytics-agent accept`, the
+PHP package's `run(true)`) takes it, so whoever controls this answer can't
+hide a backdoor by accepting it.
+
 ## POST /events/files/accept (also POST /events/deploy)
 
 `{ "site_id": "<id>" }` from a deploy pipeline: every change on every server

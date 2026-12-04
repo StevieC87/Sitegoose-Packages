@@ -200,10 +200,17 @@ Describe 'when a run is due' {
         Test-BackupDue @{ at = '03:00'; schedule = 'weekly'; weekday = 'wed' } @{} $wed | Should -BeTrue
         Test-BackupDue @{ at = '03:00'; schedule = 'off'; weekday = 'sun' } @{} $wed | Should -BeFalse
     }
+    It 'only the server turns backups off' {
+        $wed = [DateTime]'2026-11-04 03:30'
+        $bc = @{ at = '03:00'; schedule = 'nightly'; weekday = 'sun' }
+        $off = @{ schedule = [pscustomobject]@{ schedule = 'off' } }
+        (Get-BackupSchedule $bc $off).from | Should -Be 'config'
+        Test-BackupDue $bc $off $wed | Should -BeTrue
+        (Get-BackupSchedule @{ at = '03:00'; schedule = 'off'; weekday = 'sun' } $off).schedule | Should -Be 'off'
+    }
     It "the dashboard's schedule wins over the config's" {
         $bc = @{ at = '03:00'; schedule = 'nightly'; weekday = 'sun' }
         $wed = [DateTime]'2026-11-04 03:30'
-        Test-BackupDue $bc @{ schedule = [pscustomobject]@{ schedule = 'off' } } $wed | Should -BeFalse
         Test-BackupDue $bc @{ schedule = [pscustomobject]@{ schedule = 'nightly'; at = '23:00' } } $wed | Should -BeFalse
         (Get-BackupSchedule $bc @{ schedule = [pscustomobject]@{ schedule = 'weekly'; weekday = 'wed' } }).from | Should -Be 'dashboard'
         (Get-BackupSchedule $bc @{ schedule = $null }).from | Should -Be 'config'

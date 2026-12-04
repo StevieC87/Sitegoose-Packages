@@ -365,16 +365,26 @@ class Files
             $answer = json_decode($result['body'], true);
             $answer = is_array($answer) ? $answer : array();
             $every = max(300, isset($answer['every']) ? (int) $answer['every'] : self::EVERY);
+            // A file that looks hacked is never accepted from the dashboard, only
+            // here on the server (run(true)): whoever controls the answer could
+            // otherwise hide a backdoor by accepting it.
+            $hacked = array();
+            foreach ($changes as $change) {
+                if (!empty($change['signals'])) {
+                    $hacked[$change['path']] = true;
+                }
+            }
             if (!empty($answer['accept_all'])) {
+                $kept = array_intersect_key($state['baseline'], $hacked);
                 // Cut short, the files this scan missed stay accepted as they were.
-                $state['baseline'] = $truncated ? $current + $state['baseline'] : $current;
+                $state['baseline'] = array_diff_key($truncated ? $current + $state['baseline'] : $current, $hacked) + $kept;
             }
             foreach (isset($answer['accept']) && is_array($answer['accept']) ? $answer['accept'] : array() as $item) {
                 $path = isset($item['path']) ? (string) $item['path'] : '';
                 $sha = isset($item['sha256']) ? $item['sha256'] : null;
                 if ($sha === null && !isset($current[$path])) {
                     unset($state['baseline'][$path]);
-                } elseif (isset($current[$path]) && $current[$path][0] === $sha) {
+                } elseif (isset($current[$path]) && $current[$path][0] === $sha && !isset($hacked[$path])) {
                     $state['baseline'][$path] = $current[$path];
                 }
             }

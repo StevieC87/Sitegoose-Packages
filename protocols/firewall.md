@@ -461,6 +461,15 @@ any other site the three keys below are `null`. All three are additive, like
 "challenge": { "skip": ["/api/", "/wp-json/"], "exempt": ["66.249.64.0/27"] }
 ```
 
+What the agent refuses to obey, whoever sends it: an `origin.only` range
+outside Cloudflare's (`cloudflare-ranges.json`) is dropped; a flood limit
+outside the dashboard's own range (`conn_rate` 5-10000, `conn_max`
+10-100000, `req_rate` 1-10000, `req_burst` 0-100000) is left unset; and when
+`deny`, `banned`, `lists` and `shared` together cover more than an eighth of
+IPv4 (2^29 addresses) or 2^112 of IPv6, all four are ignored for that round.
+None of these is anything the collector sends, so they only matter if the
+answer comes from somewhere else: the site can't be shut off by its rules.
+
 ### `flood`: limits per address (the server agent only)
 
 The packages ignore it: they have `rate`. The agent enforces it on the web

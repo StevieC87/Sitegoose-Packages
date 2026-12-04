@@ -238,8 +238,8 @@ class Rules(unittest.TestCase):
         r = agent.ipt_flood_rules(agent.plan(rules(flood=None)), "4")
         self.assertFalse([rule for rule in r if "ban4" in rule or "exempt" in rule])
 
-    def test_a_rate_past_what_hashlimit_takes_is_capped(self):
-        r = " ".join(agent.ipt_flood_rules(agent.plan(rules(flood=dict(FLOOD, conn_rate=900000))), "4"))
+    def test_a_rate_at_the_dashboards_most_is_what_hashlimit_takes(self):
+        r = " ".join(agent.ipt_flood_rules(agent.plan(rules(flood=dict(FLOOD, conn_rate=10000))), "4"))
         self.assertIn("--hashlimit-above 10000/sec --hashlimit-burst 10000", r)
 
     def test_without_a_timeout_in_the_kernels_set_target_the_ban_has_none(self):
@@ -716,9 +716,8 @@ class ReviewFixes(KernelCase):
             agent.ipt_counters()
         self.assertEqual(sorted(asked), sorted(("save", agent.IPT_LIST_SET + name + family) for name in agent.LISTS for family in "46"))
 
-    def test_a_rate_over_what_hashlimit_takes_is_logged(self):
-        agent.ipt_flood_apply(self.config, agent.plan(rules(flood=dict(FLOOD, conn_rate=50000))))
-        self.assertTrue([c for c in agent.log.call_args_list if "limited at 10000" in c[0][0]])
+    def test_a_rate_outside_the_dashboards_range_sets_no_limit(self):
+        self.assertIsNone(agent.plan(rules(flood=dict(FLOOD, conn_rate=50000)))["flood"]["conn_rate"])
 
     def test_no_web_ports_is_not_a_chain_gone_every_round(self):
         agent.ipt_apply({"ports": []}, agent.plan(rules()))

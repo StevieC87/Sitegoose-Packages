@@ -122,6 +122,26 @@ class Scanning(unittest.TestCase):
         # The ones worth looking at come first.
         self.assertEqual(changes[0]["path"], shell)
 
+    def test_the_dashboard_never_accepts_a_file_that_looks_hacked(self):
+        # Whoever controls the collector's answer could otherwise hide a backdoor by accepting it.
+        ok = self.write("ok.php")
+        files = agent.Files({"site_id": "a" * 24, "state_dir": self.dir, "files_roots": [self.dir], "files_exclude": []})
+        with mock.patch.object(agent, "request", return_value=(200, {}, b"{}")):
+            files.run()
+        self.write("ok.php", b"<?php echo 2;")
+        shell = self.write("bad.php", b"<?php eval(base64_decode($_GET['x']));")
+        for answer in ({"accept_all": True}, {"accept": [{"path": shell, "sha256": None}]}):
+            sha = files.last.get(shell, [None])[0]
+            answer = dict(answer, accept=[{"path": shell, "sha256": sha}]) if "accept" in answer else answer
+            with mock.patch.object(agent, "request", return_value=(200, {}, json.dumps(answer).encode())):
+                files.run()
+            self.assertNotIn(shell, files.baseline)
+        self.assertIn(ok, files.baseline)
+        # On the server itself, `analytics-agent accept` still can.
+        with mock.patch.object(agent, "request", return_value=(200, {}, b"{}")):
+            files.run(accept=True)
+        self.assertIn(shell, files.baseline)
+
     def test_a_deploy_of_everything_does_not_read_everything(self):
         for i in range(12):
             self.write("f%d.php" % i)
@@ -411,6 +431,25 @@ class Machine(unittest.TestCase):
         self.assertEqual([(s["site_id"], s["secret"]) for s in sites], [("a" * 24, "one"), ("b" * 24, "two")])
         for site in sites:
             self.assertEqual(site["endpoint"], "https://c.example")
+
+
+class MachineKey(unittest.TestCase):
+    """The hashed machine-id the collector tells a renamed server by."""
+
+    def test_the_same_machine_gives_the_same_key_and_never_the_raw_id(self):
+        files = {"/etc/machine-id": "4f1c2d0e9a8b7c6d5e4f3a2b1c0d9e8f\n"}
+        key = agent.machine_key(lambda path: files.get(path))
+        self.assertRegex(key, r"^[0-9a-f]{32}$")
+        self.assertNotIn("4f1c2d0e9a8b7c6d", key)
+        self.assertEqual(agent.machine_key(lambda path: files.get(path)), key)
+
+    def test_the_dbus_copy_is_read_when_systemd_has_none(self):
+        files = {"/var/lib/dbus/machine-id": "abc"}
+        self.assertIsNotNone(agent.machine_key(lambda path: files.get(path)))
+
+    def test_without_one_nothing_is_sent(self):
+        self.assertIsNone(agent.machine_key(lambda path: None))
+        self.assertIsNone(agent.machine_key(lambda path: "  \n"))
 
 
 class Reporting(unittest.TestCase):
@@ -1395,7 +1434,7 @@ class AppsReporting(unittest.TestCase):
         path, body = self.sent[0]
         self.assertEqual(path, "/events/apps")
         self.assertEqual((body["v"], body["client"]), (1, "vps-agent/" + agent.VERSION))
-        self.assertEqual(agent.VERSION, "0.11.0")
+        self.assertEqual(agent.VERSION, "0.12.0")
         for minutes in (1, 5, 10, 30):
             job.tick(t + minutes * 60)
         self.assertEqual(len(self.sent), 1, "nothing changed")

@@ -185,6 +185,35 @@ class KernelRuleset(unittest.TestCase):
     def test_an_origin_lock_naming_nobody_fails_open(self):
         self.assertIsNone(agent.plan(rules(origin={"only": ["not an address"]}))["origin"])
 
+    def test_an_origin_lock_keeps_only_cloudflares_ranges(self):
+        # Whoever controls the rules can't lock the site to addresses of their choosing.
+        self.assertIsNone(agent.plan(rules(origin={"only": ["198.51.100.0/24", "2001:db8::/32"]}))["origin"])
+        p = agent.plan(rules(origin={"only": ["173.245.48.0/20", "198.51.100.0/24"]}))
+        self.assertEqual(p["origin"]["locked"], (True, False))
+        self.assertNotIn("198.51.100.0/24", p["origin"]["only"][0])
+
+    def test_the_agents_cloudflare_ranges_match_the_protocols_copy(self):
+        with open(os.path.join(HERE, "..", "..", "protocols", "cloudflare-ranges.json")) as f:
+            self.assertEqual(agent.CLOUDFLARE_RANGES, json.load(f)["ranges"])
+
+    def test_block_lists_covering_too_much_of_the_internet_are_ignored(self):
+        p = agent.plan(rules(deny=["0.0.0.0/1", "128.0.0.0/1"]))
+        self.assertEqual([p[name] for name in agent.LISTS], [([], [])] * len(agent.LISTS))
+        # Split across lists, it's still too much.
+        p = agent.plan(rules(deny=["0.0.0.0/3"], lists=["64.0.0.0/3"]))
+        self.assertEqual(p["deny"], ([], []))
+        p = agent.plan(rules(deny=["2000::/3"]))
+        self.assertEqual(p["deny"], ([], []))
+        # A real list stays.
+        p = agent.plan(rules(deny=["192.0.2.0/24", "2001:db8::/32"], lists=["198.51.100.0/22"]))
+        self.assertEqual(p["deny"], (["192.0.2.0/24"], ["2001:db8::/32"]))
+
+    def test_flood_limits_tighter_than_the_dashboard_allows_are_left_off(self):
+        f = agent.plan(rules(flood=dict(FLOOD, conn_rate=1, conn_max=1)))["flood"]
+        self.assertIsNone(f["conn_rate"])
+        self.assertIsNone(f["conn_max"])
+        self.assertEqual(f["req_rate"], 20)
+
     def test_the_address_table_is_not_rewritten_by_a_flood_change(self):
         a = agent.main_plan(agent.plan(rules()))
         b = agent.main_plan(agent.plan(rules(flood=None, origin=None, challenge=None)))

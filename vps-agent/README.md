@@ -841,6 +841,10 @@ if anything fails. Every key, and how a restore goes:
 - Every address is checked before it's written anywhere: rules come from the
   network, and only valid addresses and ranges reach nftables, iptables or nginx.
 - Python 3.6 is enough (CentOS 7, Ubuntu 18.04).
+- **Renaming the server is fine** (0.12.0 on): the agent sends a hash of
+  `/etc/machine-id` with its readings, so the dashboard knows the new hostname
+  is the same machine and drops the old name everywhere. Older agents, or a
+  server without a machine-id: press Remove on the old name in Health → Status.
 
 ## Commands
 

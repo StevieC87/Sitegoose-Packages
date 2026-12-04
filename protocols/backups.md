@@ -60,7 +60,7 @@ are off.
 | `databases` | Linux: the ones under `"databases"` it can dump, when left out. Windows: none unless listed. |
 | `folders` | Linux: the watched site folders and found apps, when left out. Windows: none unless listed (`C:\…` paths). |
 | `exclude` | restic patterns. Default `node_modules`, `.cache`, `__pycache__`, `*.tmp`, `*.swp` (Windows: `node_modules`, `*.tmp`, `App_Data\Logs`). |
-| `schedule` | `nightly` (the default), `weekly` (on `weekday`) or `off` (only when asked, from the dashboard or `backup`). A schedule set on the dashboard wins over this one. |
+| `schedule` | `nightly` (the default), `weekly` (on `weekday`) or `off` (only when asked, from the dashboard or `backup`). A schedule set on the dashboard wins over this one, except `off`: the agent takes `off` from the dashboard only when this is `off` too, so only the server can stop its backups. The agent reports this value as `config_schedule`. |
 | `weekday` | For `weekly`: `mon` … `sun` (or the day's name). Default `sun`. |
 | `at` | When a scheduled run starts, the server's own time. |
 | `keep` | How many daily, weekly and monthly runs `restic forget` keeps. Pruned once a week (6½ days apart, whatever the schedule), with `check --read-data-subset=5%`. |

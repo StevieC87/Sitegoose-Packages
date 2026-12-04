@@ -157,7 +157,7 @@ import zipfile
 import zlib
 from datetime import datetime, timezone
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 CONFIG_FILE = os.environ.get("ANALYTICS_AGENT_CONFIG", "/etc/analytics-agent.json")
 DEFAULTS = {
     "site_id": "",
@@ -246,6 +246,23 @@ FLOOD_BAN = 600  # seconds, when the rules don't say
 # Never counted, banned or locked out: private, loopback and shared ranges.
 LOCAL_RANGES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "100.64.0.0/10",
                 "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10"]
+# Cloudflare's edge, a copy of sdk/protocols/cloudflare-ranges.json (test_rules
+# compares them). The only addresses an origin lock may keep: the collector
+# never asks for any other, so one that does is ignored rather than obeyed.
+CLOUDFLARE_RANGES = [
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18",
+    "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17",
+    "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32",
+    "2a06:98c0::/29", "2c0f:f248::/32",
+]
+# The most of the internet the block lists together may cover: an eighth of
+# IPv4, and IPv6's share as big as a /16 (Spamhaus's IPv6 list was about 2^103
+# addresses in 2026-12). An answer past this would shut out ordinary visitors,
+# so it's ignored.
+BLOCKED_MAX = {4: 2 ** 29, 6: 2 ** 112}
+# Flood limits as the dashboard allows them (expresscollect floodProtection.js).
+FLOOD_RANGES = {"conn_rate": (5, 10000), "conn_max": (10, 100000), "req_rate": (1, 10000), "req_burst": (0, 100000)}
 SKIP_PREFIX = re.compile(r"/[a-z0-9/._~%:@,=+-]{0,199}")  # fullmatch: `$` would let a trailing newline through
 
 stopping = False
@@ -378,9 +395,34 @@ def plan(rules):
     }
     for name, key in (("deny", "deny"), ("ban", "banned"), ("list", "lists"), ("shared", "shared")):
         result[name] = networks(rules.get(key))
+    too_wide = too_wide_blocked([result[name] for name in LISTS])
+    if too_wide:
+        log("rules ignored: the block lists cover %s, more than any real list would; nothing is blocked" % too_wide)
+        for name in LISTS:
+            result[name] = ([], [])
     result.update(flood_plan(rules, result["enabled"]))
     result["limits"] = limits_plan(rules, result["enabled"])
     return result
+
+
+def too_wide_blocked(lists):
+    """What the block lists together cover, in words, when it's more than
+    BLOCKED_MAX allows (a whole country's worth of IPv4, say), else ""."""
+    for family, index in ((4, 0), (6, 1)):
+        nets = [ipaddress.ip_network(n) for lst in lists for n in lst[index]]
+        covered = sum(n.num_addresses for n in ipaddress.collapse_addresses(nets))
+        if covered > BLOCKED_MAX[family]:
+            return "%d IPv%d addresses" % (covered, family)
+    return ""
+
+
+def cloudflare_only(entries):
+    """The ranges in `entries` that lie inside Cloudflare's edge (CLOUDFLARE_RANGES)."""
+    edge = [ipaddress.ip_network(r) for r in CLOUDFLARE_RANGES]
+    v4, v6 = networks(entries)
+    # Not subnet_of: that is Python 3.7, and 3.6 is enough for the rest.
+    inside = lambda net: any(e.version == net.version and net.network_address in e and net.broadcast_address in e for e in edge)
+    return [n for n in v4 + v6 if inside(ipaddress.ip_network(n))]
 
 
 def main_plan(p):
@@ -411,13 +453,11 @@ def flood_plan(rules, enabled):
     allow, goodbots = _entries(rules.get("allow")), _entries(rules.get("goodbots"))
     flood = rules.get("flood")
     if isinstance(flood, dict):
-        limits = {
-            "conn_rate": _count(flood.get("conn_rate"), 1, 1000000),
-            "conn_max": _count(flood.get("conn_max"), 1, 1000000),
-            "req_rate": _count(flood.get("req_rate"), 1, 1000000),
-            "req_burst": _count(flood.get("req_burst"), 0, 10000000),
+        # Out of the dashboard's range: not set (no limit), never something tighter.
+        limits = {key: _count(flood.get(key), *FLOOD_RANGES[key]) for key in FLOOD_RANGES}
+        limits.update({
             "ban": _count(flood.get("ban"), 1, 7 * 24 * 3600) or FLOOD_BAN,
-        }
+        })
         if limits["req_rate"] and limits["req_burst"] is None:
             limits["req_burst"] = limits["req_rate"] * 3
         # Never counted or banned: allow, goodbots, exempt and the local ranges.
@@ -425,13 +465,15 @@ def flood_plan(rules, enabled):
         out["flood"] = limits
     origin = rules.get("origin")
     if isinstance(origin, dict):
-        only = networks(origin.get("only"))
+        # Only Cloudflare's own ranges: whoever controls the answer can't lock
+        # the site to addresses of their choosing.
+        only = networks(cloudflare_only(_entries(origin.get("only"))))
         # An empty list would shut every visitor out but `allow`: that is a
         # broken answer, not a lock, so it fails open.
         if only[0] or only[1]:
             # Per family too: Cloudflare's IPv4 ranges alone lock IPv4, not
             # IPv6 (`allow` doesn't count: it isn't the origin).
-            out["origin"] = {"only": networks(_entries(origin.get("only")) + allow), "locked": (bool(only[0]), bool(only[1]))}
+            out["origin"] = {"only": networks(only[0] + only[1] + allow), "locked": (bool(only[0]), bool(only[1]))}
     challenge = rules.get("challenge")
     if isinstance(challenge, dict):
         skip = []
@@ -3762,14 +3804,28 @@ class Files:
                 except ValueError:
                     answer = {}
                 every = max(300, int(answer.get("every") or FILES_EVERY))
+                # A file that looks hacked is never accepted from the dashboard,
+                # only by `analytics-agent accept` here: whoever controls the
+                # answer could otherwise hide a backdoor by accepting it.
+                hacked = flagged_files(current) if answer.get("accept_all") or answer.get("accept") else set()
+                refused = set()
                 if answer.get("accept_all"):
-                    self.baseline = dict(current)
+                    # A flagged file keeps what was accepted for it before, if anything.
+                    refused = {p for p in hacked if self.baseline.get(p) != current[p]}
+                    kept = {p: self.baseline[p] for p in refused if p in self.baseline}
+                    self.baseline = dict({p: e for p, e in current.items() if p not in refused}, **kept)
                 for item in answer.get("accept") or []:
                     path, sha = item.get("path"), item.get("sha256")
                     if sha is None and path not in current:
                         self.baseline.pop(path, None)
                     elif path in current and current[path][0] == sha:
-                        self.baseline[path] = current[path]
+                        if path in hacked:
+                            refused.add(path)
+                        else:
+                            self.baseline[path] = current[path]
+                if refused:
+                    log("not accepted from the dashboard, because they look hacked: %s (run `analytics-agent accept` here if they're yours)"
+                        % ", ".join(sorted(refused)[:5]))
                 if answer.get("enabled") is False:
                     log("file monitoring is off in the dashboard (Security → Server package)")
             elif status:
@@ -5232,6 +5288,19 @@ def resource_sample(at, cpu=None, reader=read_text, extra=None):
     return row
 
 
+def machine_key(reader=read_text):
+    """This machine's own ID, hashed: the same however the server is renamed,
+    so the collector can tell a new hostname from a new machine and retire
+    the old name (resources.md, "machine_id"). None without a machine-id.
+    Hashed so the ID itself, which some software uses as a secret seed,
+    never leaves the server."""
+    for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        raw = (reader(path) or "").strip()
+        if raw:
+            return hashlib.sha256(("sitegoose-machine:" + raw).encode()).hexdigest()[:32]
+    return None
+
+
 def resources_sites(config):
     """One entry per site on this server. The machine is the same for all of
     them, so they get the same rows, each under its own secret — as the
@@ -5260,6 +5329,7 @@ class Resources:
         self.disk = None
         # site ID (lower case) -> its Posture, for "Report now" in the answers.
         self.postures = {}
+        self.machine = machine_key(reader)
         self.last_cpu = cpu_fields(reader("/proc/stat"))
         self.last_disk = disk_counters(reader("/proc/diskstats"))
         self.last_net = net_counters(reader("/proc/net/dev"))
@@ -5314,6 +5384,9 @@ class Resources:
         for site in self.sites:
             body = {"site_id": site["site_id"], "server_name": socket.gethostname()[:100],
                     "runtime": "agent %s" % VERSION, "rows": rows}
+            machine = getattr(self, "machine", None)
+            if machine:
+                body["machine_id"] = machine
             status, _, raw = request(site, "POST", "/events/resources", body=body)
             if status in (200, 202):
                 try:
@@ -10282,7 +10355,7 @@ class Backups:
             "restic": self.restic_version(), "setup": problem[0] if problem else None, "setup_detail": problem[1] if problem else "",
             "settings": {
                 "repository": shown_repository(self.conf["repository"]), "at": plan["at"], "schedule": plan["schedule"],
-                "weekday": plan["weekday"], "schedule_from": plan["from"],
+                "weekday": plan["weekday"], "schedule_from": plan["from"], "config_schedule": self.conf["schedule"],
                 # A folder on this server: gone with it, so the page says so.
                 "local": self.conf["repository"].startswith(("/", "local:")),
                 "timezone": time.strftime("%z"), "keep": self.conf["keep"], "allow_restore": self.conf["allow_restore"],
@@ -10745,9 +10818,12 @@ class Backups:
             self.save()
 
     def schedule(self):
-        """When the backups run: what the dashboard set, else the config."""
+        """When the backups run: what the dashboard set, else the config. The
+        dashboard can't turn them off ("off") unless the config already has:
+        stopping the backups is decided on the server, as a restore is."""
         wanted = self.state.get("schedule")
-        if isinstance(wanted, dict) and wanted.get("schedule") in SCHEDULES:
+        if isinstance(wanted, dict) and wanted.get("schedule") in SCHEDULES \
+                and (wanted["schedule"] != "off" or self.conf["schedule"] == "off"):
             return {"schedule": wanted["schedule"], "at": _hhmm(wanted.get("at"), self.conf["at"]),
                     "weekday": wanted.get("weekday") if wanted.get("weekday") in WEEKDAYS else self.conf["weekday"], "from": "dashboard"}
         return {"schedule": self.conf["schedule"], "at": self.conf["at"], "weekday": self.conf["weekday"], "from": "config"}

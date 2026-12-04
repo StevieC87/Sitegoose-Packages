@@ -188,6 +188,23 @@ $script:Pow2 = New-Object 'System.Numerics.BigInteger[]' 129
 $script:Pow2[0] = [System.Numerics.BigInteger]::One
 for ($i = 1; $i -le 128; $i++) { $script:Pow2[$i] = [System.Numerics.BigInteger]::Multiply($script:Pow2[$i - 1], 2) }
 $script:MappedBase = [System.Numerics.BigInteger]::Multiply([System.Numerics.BigInteger]65535, $script:Pow2[32])
+# The most of the internet the block lists together may cover: an eighth of
+# IPv4, and IPv6's share as big as a /16 (Spamhaus's IPv6 list was about 2^103
+# addresses in 2026-12). An answer past this would shut out ordinary visitors,
+# so it is ignored.
+$script:BlockedMax = @{ 4 = $script:Pow2[29]; 6 = $script:Pow2[112] }
+# Cloudflare's edge, a copy of sdk/protocols/cloudflare-ranges.json (the tests
+# compare them). The only addresses an origin lock may keep: the collector
+# never asks for any other, so one that does is ignored rather than obeyed.
+$script:CloudflareRanges = @(
+    '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18',
+    '108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17',
+    '162.158.0.0/15', '104.16.0.0/13', '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22', '2400:cb00::/32',
+    '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32', '2a06:98c0::/29',
+    '2c0f:f248::/32'
+)
+# Flood limits as the dashboard allows them (expresscollect floodProtection.js).
+$script:FloodRanges = @{ conn_rate = @(5, 10000); conn_max = @(10, 100000); req_rate = @(1, 10000); req_burst = @(0, 100000) }
 $script:LogFile = $null
 $script:Quiet = $false
 $script:Abandoned = New-Object System.Collections.ArrayList
@@ -862,6 +879,20 @@ function Get-SafePorts {
 
 # ---- Rules -----------------------------------------------------------------------
 
+function Get-TooWideBlocked {
+    # What the block lists together cover, in words, when it is more than
+    # BlockedMax allows, else ''.
+    param([object[]]$Ranges)
+    foreach ($f in 4, 6) {
+        $covered = [System.Numerics.BigInteger]::Zero
+        foreach ($r in @(Merge-IpRanges @(@($Ranges) | Where-Object { $null -ne $_ -and $_.F -eq $f }))) {
+            $covered = [System.Numerics.BigInteger]::Add($covered, [System.Numerics.BigInteger]::Add([System.Numerics.BigInteger]::Subtract($r.E, $r.S), 1))
+        }
+        if ($covered -gt $script:BlockedMax[$f]) { return "$covered IPv$f addresses" }
+    }
+    return ''
+}
+
 function Get-AgentPlan {
     # What to put in place, from the rules. flood, origin and challenge are
     # $null when the rules don't carry them, or when the firewall is off.
@@ -883,18 +914,19 @@ function Get-AgentPlan {
         origin = $null
         challenge = $null
     }
+    $tooWide = Get-TooWideBlocked (@($p.deny) + @($p.ban) + @($p.list) + @($p.shared))
+    if ($tooWide) {
+        Write-AgentLog "rules ignored: the block lists cover $tooWide, more than any real list would; nothing is blocked"
+        foreach ($k in 'deny', 'ban', 'list', 'shared') { $p[$k] = @() }
+    }
     if (-not $enabled) { return $p }
     $allowE = @(Get-EntryList (Get-Prop $Rules 'allow'))
     $goodE = @(Get-EntryList (Get-Prop $Rules 'goodbots'))
     $flood = Get-Prop $Rules 'flood'
     if (Test-IsMap $flood) {
-        $limits = @{
-            conn_rate = Get-WholeNumber (Get-Prop $flood 'conn_rate') 1 1000000
-            conn_max = Get-WholeNumber (Get-Prop $flood 'conn_max') 1 1000000
-            req_rate = Get-WholeNumber (Get-Prop $flood 'req_rate') 1 1000000
-            req_burst = Get-WholeNumber (Get-Prop $flood 'req_burst') 0 10000000
-            ban = Get-WholeNumber (Get-Prop $flood 'ban') 1 (7 * 24 * 3600)
-        }
+        # Out of the dashboard's range: not set (no limit), never something tighter.
+        $limits = @{ ban = Get-WholeNumber (Get-Prop $flood 'ban') 1 (7 * 24 * 3600) }
+        foreach ($k in $script:FloodRanges.Keys) { $limits[$k] = Get-WholeNumber (Get-Prop $flood $k) $script:FloodRanges[$k][0] $script:FloodRanges[$k][1] }
         if ($null -eq $limits.ban) { $limits.ban = $script:FloodBanDefault }
         if ($null -ne $limits.req_rate -and $null -eq $limits.req_burst) { $limits.req_burst = $limits.req_rate * 3 }
         # Never counted or banned: allow, goodbots, exempt and the local ranges.
@@ -903,11 +935,14 @@ function Get-AgentPlan {
     }
     $origin = Get-Prop $Rules 'origin'
     if (Test-IsMap $origin) {
-        $only = @(Get-Networks (Get-Prop $origin 'only'))
+        # Only Cloudflare's own ranges: whoever controls the answer can't lock
+        # the site to addresses of their choosing.
+        $edge = @($script:CloudflareRanges | ForEach-Object { ConvertTo-IpRange $_ })
+        $only = @(@(Get-Networks (Get-Prop $origin 'only')) | Where-Object { $r = $_; @($edge | Where-Object { $_.F -eq $r.F -and $_.S -le $r.S -and $_.E -ge $r.E }).Count -gt 0 })
         # An empty list would shut every visitor out but `allow`: a broken
         # answer, not a lock, so it fails open.
         if ($only.Count -gt 0) {
-            $p.origin = @{ only = @(Get-Networks (@(Get-EntryList (Get-Prop $origin 'only')) + @($allowE))) }
+            $p.origin = @{ only = @(Merge-IpRanges (@($only) + @(Get-Networks $allowE))) }
         }
     }
     $challenge = Get-Prop $Rules 'challenge'
@@ -3290,7 +3325,7 @@ function Send-BackupReport {
         restic = $(if ($version) { [string]$version } else { $null })
         setup = $(if ($problem) { $problem[0] } else { $null }); setup_detail = $(if ($problem) { $problem[1] } else { '' })
         settings = [ordered]@{
-            repository = (Get-ShownRepository $Bc.repository); at = $plan.at; schedule = $plan.schedule; weekday = $plan.weekday; schedule_from = $plan.from
+            repository = (Get-ShownRepository $Bc.repository); at = $plan.at; schedule = $plan.schedule; weekday = $plan.weekday; schedule_from = $plan.from; config_schedule = $Bc.schedule
             # A folder on this server: gone with it, so the page says so.
             local = $Bc.repository -match '^([A-Za-z]:\\|local:)'
             timezone = ('{0}{1:00}{2:00}' -f $sign, [math]::Abs($offset.Hours), [math]::Abs($offset.Minutes))
@@ -4142,11 +4177,13 @@ function Clear-BackupLeftovers {
 }
 
 function Get-BackupSchedule {
-    # When the backups run: what the dashboard set, else the config.
+    # When the backups run: what the dashboard set, else the config. The
+    # dashboard can't turn them off ('off') unless the config already has:
+    # stopping the backups is decided on the server, as a restore is.
     param($Bc, $State)
     $w = $State.schedule
     $s = [string](Get-Prop $w 'schedule' '')
-    if ((Test-IsMap $w) -and $script:BackupSchedules -ccontains $s) {
+    if ((Test-IsMap $w) -and $script:BackupSchedules -ccontains $s -and ($s -cne 'off' -or $Bc.schedule -ceq 'off')) {
         $at = [string](Get-Prop $w 'at' '')
         if ($at -notmatch $script:BackupTimeFormat) { $at = $Bc.at }
         $day = [string](Get-Prop $w 'weekday' '')

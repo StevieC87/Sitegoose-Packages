@@ -230,13 +230,21 @@ class Schedule(unittest.TestCase):
 
     def test_the_dashboard_wins_over_the_config(self):
         job = self.job(schedule="nightly", at="03:00")
-        job.state["schedule"] = {"schedule": "off"}
+        job.state["schedule"] = {"schedule": "weekly", "weekday": "mon"}
         self.assertEqual(job.schedule()["from"], "dashboard")
-        self.assertFalse(job.due(datetime(2026, 11, 4, 3, 30).timestamp()))
         job.state["schedule"] = {"schedule": "nightly", "at": "23:00"}
         self.assertFalse(job.due(datetime(2026, 11, 4, 3, 30).timestamp()))
         job.state["schedule"] = None
         self.assertEqual(job.schedule(), {"schedule": "nightly", "at": "03:00", "weekday": "sun", "from": "config"})
+
+    def test_only_the_server_turns_backups_off(self):
+        job = self.job(schedule="nightly", at="03:00")
+        job.state["schedule"] = {"schedule": "off"}
+        self.assertEqual(job.schedule()["from"], "config")
+        self.assertTrue(job.due(datetime(2026, 11, 4, 3, 30).timestamp()))
+        job = self.job(schedule="off")
+        job.state["schedule"] = {"schedule": "off"}
+        self.assertEqual(job.schedule()["schedule"], "off")
 
 
 @unittest.skipUnless(shutil.which("restic"), "restic isn't installed")
