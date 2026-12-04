@@ -109,6 +109,7 @@ Describe 'the backups section' {
         $bc.keep.daily | Should -Be 3
         $bc.keep.weekly | Should -Be 8
         $bc.allow_restore | Should -BeFalse
+        $bc.allow_download | Should -BeFalse
         $bc.password_file | Should -BeLike '*backup-password.txt'
     }
     It 'never puts a password in a label, and skips SQL Server on another machine' {
@@ -236,7 +237,7 @@ Describe 'a real run' {
     BeforeAll {
         $script:HaveRestic = [bool](Get-Command restic -ErrorAction SilentlyContinue)
         $dir = Join-Path $TestDrive 'real'
-        $cfg = New-BackupTestConfig $dir @{ repository = (Join-Path $dir 'repo'); allow_restore = $true }
+        $cfg = New-BackupTestConfig $dir @{ repository = (Join-Path $dir 'repo'); allow_restore = $true; allow_download = $true }
         Set-Content -Path (Join-Path $dir 'backup-password.txt') -Value 'correct horse'
         $bc = Get-BackupConfig $cfg
         $site = Join-Path $dir 'sites/shop'
@@ -297,6 +298,17 @@ Describe 'a real run' {
         Invoke-BackupRequests $bc | Should -BeTrue
         $answer = @($global:Sent | Where-Object { $_.Body.state -eq 'failed' })[0].Body
         $answer.error | Should -Match 'allow_restore'
+    }
+    It "won't download from the dashboard unless the server allows it" {
+        $bc.allow_download = $false
+        try {
+            $global:Asked = '{"requests": [{"id": "d1", "kind": "download", "run": "20261107T030000Z", "items": []}, {"id": "d2", "kind": "backup", "download": true}]}'
+            $global:Sent.Clear()
+            Invoke-BackupRequests $bc | Should -BeTrue
+            $failed = @($global:Sent | Where-Object { $_.Body.state -eq 'failed' })
+            $failed.Count | Should -Be 2
+            $failed | ForEach-Object { $_.Body.error | Should -Match 'allow_download' }
+        } finally { $bc.allow_download = $true }
     }
     It 'backs up now and puts the whole run, encrypted, in our storage' {
         $site2 = Join-Path $TestDrive 'real/sites/blog'

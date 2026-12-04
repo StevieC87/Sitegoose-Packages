@@ -94,8 +94,8 @@ own tool (PostgreSQL, MySQL/MariaDB, MongoDB, SQLite; on the server or in a
 Docker container) and each folder, through restic into your own storage,
 encrypted here with a password only you have. Health → Backups shows them, a
 missed or failed one is an alert, and a part can be downloaded or put back:
-from the dashboard only when "allow_restore" is true here, after copying how
-things are now, and undone if anything fails.
+from the dashboard only when "allow_download" / "allow_restore" are true here
+(a restore after copying how things are now, and undone if anything fails).
 
 The `rate` limit isn't enforced here (the kernel sees packets, not requests);
 requests are limited by nginx with `flood` instead, when its file is included.
@@ -9330,7 +9330,9 @@ def start_apps(jobs):
 #
 # Putting a run back (restore) is the one thing here that writes to the
 # owner's data, so it is off until "allow_restore" is true in this file, which
-# only root can edit; the dashboard can ask, never decide. Before anything is
+# only root can edit; the dashboard can ask, never decide. A download is a copy
+# of everything, so it waits on "allow_download" the same way: whoever got into
+# our side could otherwise ask for one encrypted to a key of their own. Before anything is
 # replaced the parts being put back are backed up as they are now, the site's
 # alerts are paused, folders are swapped in whole (the old one is kept aside a
 # week), and if a part fails or a service that ran before stops, everything is
@@ -9361,6 +9363,7 @@ BACKUP_DEFAULTS = {
     "weekday": "sun",
     "keep": {"daily": 14, "weekly": 8, "monthly": 12},
     "allow_restore": False,
+    "allow_download": False,
     # Where a download is made before it's uploaded; null: state_dir.
     "temp_dir": None,
 }
@@ -9484,6 +9487,7 @@ def backup_config(config):
                 kept.append(path)
     conf["folders"] = kept
     conf["allow_restore"] = conf["allow_restore"] is True
+    conf["allow_download"] = conf["allow_download"] is True
     conf["schedule"] = conf["schedule"] if conf["schedule"] in SCHEDULES else BACKUP_DEFAULTS["schedule"]
     weekday = str(conf["weekday"]).lower()[:3]
     conf["weekday"] = weekday if weekday in WEEKDAYS else BACKUP_DEFAULTS["weekday"]
@@ -10282,7 +10286,7 @@ class Backups:
                 # A folder on this server: gone with it, so the page says so.
                 "local": self.conf["repository"].startswith(("/", "local:")),
                 "timezone": time.strftime("%z"), "keep": self.conf["keep"], "allow_restore": self.conf["allow_restore"],
-                "can_download": bool(loc), "folders": self.conf["folders"],
+                "allow_download": self.conf["allow_download"], "can_download": bool(loc), "folders": self.conf["folders"],
                 "databases": [d["label"] for d in self.conf["databases"]], "skipped": self.conf["skipped"],
             },
             "last": self.state.get("last"), "check": self.state.get("check"),
@@ -10318,6 +10322,9 @@ class Backups:
             self.answer(ask["id"], "running")
             hosted = ask.get("hosted") if isinstance(ask.get("hosted"), dict) else None
             try:
+                if (ask.get("kind") == "download" or ask.get("download")) and not self.conf["allow_download"]:
+                    raise RuntimeError("downloading from the dashboard is off on this server: set \"allow_download\": true "
+                                       "under \"backups\" in %s, or run `analytics-agent export` there" % CONFIG_FILE)
                 if ask.get("kind") == "download":
                     names = [str(ask["item"])] if ask.get("item") else [str(i) for i in ask.get("items") or []][:200]
                     result = self.download(str(ask.get("run", "")), names, hosted, ask["id"])
@@ -12024,7 +12031,7 @@ def main():
         backups = backup_config(config)
         print("backups:", "off" if not backups else "nightly at %s to %s, %d database(s), %d folder(s)%s" % (
             backups["at"], shown_repository(backups["repository"]), len(backups["databases"]), len(backups["folders"]),
-            ", restore from the dashboard allowed" if backups["allow_restore"] else ""))
+            "".join(", %s from the dashboard allowed" % k for k in ("download", "restore") if backups["allow_" + k])))
         print("rules:", "none yet" if not p else "blocking" if p["block"] else "monitoring" if p["enabled"] else "off")
         if p:
             for name in ("allow",) + LISTS:

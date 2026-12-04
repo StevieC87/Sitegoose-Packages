@@ -48,6 +48,7 @@ class Settings(unittest.TestCase):
         self.assertEqual(conf["folders"], ["/var/www/html", "/opt/shop"])
         self.assertEqual(conf["env"], {"AWS_ACCESS_KEY_ID": "k"})
         self.assertFalse(conf["allow_restore"])
+        self.assertFalse(conf["allow_download"])
         self.assertEqual(conf["keep"], {"daily": 14, "weekly": 8, "monthly": 12})
 
     def test_databases_come_from_the_readings_list_when_not_given(self):
@@ -258,7 +259,7 @@ class RealRun(unittest.TestCase):
         with open(password, "w") as f:
             f.write("test password\n")
         c = config(repository=os.path.join(self.root, "repo"), password_file=password, databases=[{"sqlite": self.db}],
-                   folders=[self.site], allow_restore=True)
+                   folders=[self.site], allow_restore=True, allow_download=True)
         c["state_dir"] = os.path.join(self.root, "state")
         os.makedirs(c["state_dir"])
         self.sent = []
@@ -350,6 +351,21 @@ class RealRun(unittest.TestCase):
             self.job.poll()
         failed = [body for path, body in self.sent if path == "/events/backups/requests" and body["state"] == "failed"]
         self.assertIn("allow_restore", failed[0]["error"])
+
+    def test_download_refuses_when_not_allowed_from_the_dashboard(self):
+        self.job.conf["allow_download"] = False
+        asks = [{"id": "d1", "kind": "download", "run": "20261107T030000Z", "item": "x"},
+                {"id": "d2", "kind": "backup", "download": True, "hosted": {"public_key": {}, "max_bytes": 1}}]
+        with mock.patch.object(agent, "request", side_effect=lambda c, m, p, body=None, headers=None: (
+                200, {}, json.dumps({"requests": asks}).encode())
+                if m == "GET" else self.collector(c, m, p, body)), \
+                mock.patch.object(self.job, "download") as download, mock.patch.object(self.job, "back_up") as back_up:
+            self.job.poll()
+        download.assert_not_called()
+        back_up.assert_not_called()
+        failed = [body for path, body in self.sent if path == "/events/backups/requests" and body["state"] == "failed"]
+        self.assertEqual(len(failed), 2)
+        self.assertTrue(all("allow_download" in body["error"] for body in failed))
 
     def test_back_up_now_and_download_from_our_storage(self):
         uploaded = {}

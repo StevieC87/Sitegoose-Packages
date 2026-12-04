@@ -2,7 +2,13 @@
 # Installs the analytics server agent: the firewall for any Linux server.
 #
 #   curl -fsSL COLLECTOR/downloads/agent/install.sh -o /tmp/agent-install.sh
+#   echo "SUM  /tmp/agent-install.sh" | sha256sum -c - &&
 #   sudo ANALYTICS_ENDPOINT=COLLECTOR ANALYTICS_SITE_ID=SITE sh /tmp/agent-install.sh
+#
+# SUM, in the command the dashboard shows, is this script's own sum as built
+# (frontend/src/features/security/agentRelease.js), and this script carries the
+# sums of the agent and its service file (below). So a collector that serves
+# other files than the ones built, whoever changed them, installs nothing.
 #
 # Not `curl | sudo sh`: sudo-rs (Ubuntu 26.04) gives a command whose stdin is a
 # pipe a terminal of its own, so the keyboard never reaches the prompt below and
@@ -16,6 +22,10 @@
 # File monitoring watches ANALYTICS_WEBROOT (folders, comma-separated), else
 # the first of /var/www/html, /usr/share/nginx/html, /var/www that exists.
 set -eu
+
+# Written by build.sh into the copy the collector serves; empty in the source.
+AGENT_SHA256=""
+SERVICE_SHA256=""
 
 fail() { echo "analytics-agent: $*" >&2; exit 1; }
 
@@ -79,22 +89,32 @@ if [ -z "$webroot" ]; then
   done
 fi
 
+# The file's sum must be $2, when there is one to check against ($3 names it).
+check_sum() {
+  [ -n "$2" ] || return 0
+  command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is needed to check the download"
+  got="$(sha256sum "$1" | cut -d' ' -f1)"
+  [ "$got" = "$2" ] || fail "the $3's checksum is $got, not $2; nothing installed"
+}
+
 echo "Downloading the agent..."
 tmp="$(mktemp)"
+service="$(mktemp)"
+trap 'rm -f "$tmp" "$service"' EXIT
 curl -fsSL "$endpoint/downloads/agent/analytics-agent" -o "$tmp" || fail "download failed"
+curl -fsSL "$endpoint/downloads/agent/analytics-agent.service" -o "$service" || fail "download failed"
 head -n 1 "$tmp" | grep -q python3 || fail "the download isn't the agent"
-# Pin the exact agent if you want to: take the sum from the dashboard (or from a
-# copy you already trust) and pass ANALYTICS_AGENT_SHA256. Without it, https is
-# what stands between this file and the network.
-if [ -n "${ANALYTICS_AGENT_SHA256:-}" ]; then
-  command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is needed to check ANALYTICS_AGENT_SHA256"
-  got="$(sha256sum "$tmp" | cut -d' ' -f1)"
-  [ "$got" = "$ANALYTICS_AGENT_SHA256" ] || { rm -f "$tmp"; fail "the agent's checksum is $got, not the $ANALYTICS_AGENT_SHA256 you asked for; nothing installed"; }
-  echo "Checksum matches."
+# ANALYTICS_AGENT_SHA256 pins another agent (one you built or already trust),
+# whose service file needn't be this build's either.
+agent_sum="${ANALYTICS_AGENT_SHA256:-$AGENT_SHA256}"
+if [ -z "$agent_sum" ]; then
+  echo "analytics-agent: WARNING: this install script has no checksums in it (run from the source?), so the download isn't checked." >&2
 fi
+check_sum "$tmp" "$agent_sum" agent
+[ -n "${ANALYTICS_AGENT_SHA256:-}" ] || check_sum "$service" "$SERVICE_SHA256" "service file"
+[ -z "$agent_sum" ] || echo "Checksums match."
 install -m 0755 "$tmp" /usr/local/bin/analytics-agent
-curl -fsSL "$endpoint/downloads/agent/analytics-agent.service" -o /etc/systemd/system/analytics-agent.service || fail "download failed"
-rm -f "$tmp"
+install -m 0644 "$service" /etc/systemd/system/analytics-agent.service
 
 umask 077
 ANALYTICS_SITE_ID="$ANALYTICS_SITE_ID" ANALYTICS_SECRET="$secret" ANALYTICS_ENDPOINT="$endpoint" ANALYTICS_BACKEND="$backend" ANALYTICS_WEBROOT="$webroot" \

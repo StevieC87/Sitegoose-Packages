@@ -46,7 +46,8 @@ are off.
   "schedule": "nightly",
   "at": "03:00",
   "keep": { "daily": 14, "weekly": 8, "monthly": 12 },
-  "allow_restore": false
+  "allow_restore": false,
+  "allow_download": false
 }
 ```
 
@@ -65,6 +66,7 @@ are off.
 | `keep` | How many daily, weekly and monthly runs `restic forget` keeps. Pruned once a week (6½ days apart, whatever the schedule), with `check --read-data-subset=5%`. |
 | `temp_dir` | Where a download is made before it's uploaded (Linux: `state_dir`; Windows: `backup-temp` beside the state). A download is refused, before any work, when the disk there hasn't room for the parts plus 512 MB. |
 | `allow_restore` | `true` lets the dashboard ask for a restore. Off by default; the command line always can. |
+| `allow_download` | `true` lets the dashboard ask for a download (alone, or after "back up now"). Off by default, because a download is a copy of everything: without it, someone who got into our servers could ask for one encrypted to their own key. `export` on the command line always can. |
 
 Databases, each by its own tool, and never a password on a command line
 (MySQL's goes in an option file, PostgreSQL's and SQL Server's in the
@@ -118,7 +120,7 @@ the last one.
   "settings": {
     "repository": "s3:https://nbg1.your-objectstorage.com/my-bucket/web-1", "at": "03:00", "timezone": "+0100",
     "schedule": "nightly", "weekday": "sun", "schedule_from": "config", "local": false,
-    "keep": { "daily": 14, "weekly": 8, "monthly": 12 }, "allow_restore": false, "can_download": true,
+    "keep": { "daily": 14, "weekly": 8, "monthly": 12 }, "allow_restore": false, "allow_download": true, "can_download": true,
     "folders": ["/var/www/shop"], "databases": ["mysql local"], "skipped": ["redis"]
   },
   "last": {
@@ -143,6 +145,8 @@ the last one.
   `restic_old` (before 0.17), `no_password`, `wrong_password`, `repository`
   (the storage can't be reached or refused). `setup_detail` says it in words.
 - `can_download`: the repository is an S3 bucket, so a link to it can be made.
+- `allow_download`, `allow_restore`: the config's own switches. A request the
+  server doesn't allow is answered `failed` with an error naming the switch.
 - `schedule`, `weekday`, `at`: what the server runs to, and `schedule_from`
   whether that is the dashboard's (`dashboard`) or its config's (`config`).
 - `local`: the repository is a folder (`/…`, `C:\…`, `local:`).

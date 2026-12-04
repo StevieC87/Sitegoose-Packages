@@ -2583,8 +2583,10 @@ function Invoke-ServicesRound {
 #
 # A backup takes as long as it takes, so it runs in a process of its own
 # (`analytics-agent.ps1 backup-worker`), which the agent's loop starts and
-# restarts; the firewall never waits on it. A restore only when
-# "allow_restore" is true in the config; before it, what is being replaced is
+# restarts; the firewall never waits on it. A download from the dashboard only
+# when "allow_download" is true in the config (a copy of everything, which
+# whoever got into our side could otherwise ask for, encrypted to a key of
+# their own). A restore only when "allow_restore" is true; before it, what is being replaced is
 # backed up, alerts are paused, and if a part fails or a service that ran
 # before stops, everything is put back.
 
@@ -2673,7 +2675,8 @@ function Get-BackupConfig {
     $repo = [string](Get-Prop $raw 'repository' '')
     if (-not $repo.Trim()) { return $null }
     $dir = Split-Path -Parent ([string]$Config.config_path)
-    $b = @{ repository = $repo.Trim(); allow_restore = ((Get-Prop $raw 'allow_restore') -eq $true); region = [string](Get-Prop $raw 'region' '') }
+    $b = @{ repository = $repo.Trim(); allow_restore = ((Get-Prop $raw 'allow_restore') -eq $true)
+        allow_download = ((Get-Prop $raw 'allow_download') -eq $true); region = [string](Get-Prop $raw 'region' '') }
     $b.password_file = [string](Get-Prop $raw 'password_file' '')
     if (-not $b.password_file) { $b.password_file = Join-Path $dir 'backup-password.txt' }
     $b.env = @{}
@@ -3291,7 +3294,7 @@ function Send-BackupReport {
             # A folder on this server: gone with it, so the page says so.
             local = $Bc.repository -match '^([A-Za-z]:\\|local:)'
             timezone = ('{0}{1:00}{2:00}' -f $sign, [math]::Abs($offset.Hours), [math]::Abs($offset.Minutes))
-            keep = $Bc.keep; allow_restore = $Bc.allow_restore; can_download = $null -ne (Get-S3Location $Bc)
+            keep = $Bc.keep; allow_restore = $Bc.allow_restore; allow_download = $Bc.allow_download; can_download = $null -ne (Get-S3Location $Bc)
             folders = @($Bc.folders); databases = @($Bc.databases | ForEach-Object { $_.label }); skipped = @()
         }
         last = $state.last; check = $state.check; runs = $sent; repo_bytes = $repoBytes
@@ -4072,6 +4075,9 @@ function Invoke-BackupRequests {
         $hosted = $null
         if (Test-IsMap $a.hosted) { $hosted = $a.hosted }
         try {
+            if (($a.kind -eq 'download' -or $a.download -eq $true) -and -not $Bc.allow_download) {
+                throw "downloading from the dashboard is off on this server: set `"allow_download`": true under `"backups`" in $($Bc.config.config_path), or run analytics-agent.ps1 export there"
+            }
             if ($a.kind -eq 'download') {
                 $names = @(@(Get-EntryList $a.items) | Where-Object { $_ } | ForEach-Object { [string]$_ } | Select-Object -First 200)
                 if ($a.item) { $names = @([string]$a.item) }

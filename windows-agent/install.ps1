@@ -3,6 +3,7 @@
 # limit from IIS's logs. In an elevated PowerShell:
 #
 #   [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; Invoke-WebRequest COLLECTOR/downloads/agent/windows/install.ps1 -UseBasicParsing -OutFile $env:TEMP\agent-install.ps1
+#   if ((Get-FileHash $env:TEMP\agent-install.ps1 -Algorithm SHA256).Hash -ne 'SUM') { throw 'checksum' }
 #   powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\agent-install.ps1 -Endpoint COLLECTOR -SiteId SITE
 #
 # Asks for the site secret (or reads ANALYTICS_SITE_SECRET); -Endpoint and
@@ -11,6 +12,11 @@
 # Administrators only) in %ProgramData%\AnalyticsAgent\config.json, runs it
 # once, then registers the scheduled task AnalyticsAgent: at startup, as
 # SYSTEM, started again within 5 minutes if it ever stops.
+#
+# SUM, in the command the dashboard shows, is this script's own sum as built
+# (frontend/src/features/security/agentRelease.js), and this script carries the
+# agent's sum ($PinnedSha256). So a collector that serves other files than the
+# ones built, whoever changed them, installs nothing.
 #
 #   install.ps1 -Uninstall      takes every rule away, then removes the task and the files
 #                               (keeps %ProgramData%\AnalyticsAgent\state\iis-backups; keeps
@@ -22,6 +28,10 @@ param(
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
+# Written by build.sh into the copy the collector serves; empty in the source.
+$PinnedSha256 = ''
+# -Sha256 / ANALYTICS_AGENT_SHA256 pins another agent (one you built or already trust).
+if (-not $Sha256) { $Sha256 = $PinnedSha256 }
 # Windows PowerShell 5.1 can write an array as {"value":[...],"Count":n} in the config otherwise.
 Remove-TypeData -TypeName System.Array -ErrorAction SilentlyContinue
 $TaskName = 'AnalyticsAgent'
@@ -142,9 +152,7 @@ try {
 } catch { Stop-Install "download failed: $($_.Exception.Message)" }
 $first = (Get-Content -LiteralPath $tmp -TotalCount 2) -join ' '
 if ($first -notmatch 'analytics-agent-windows') { Remove-Item -LiteralPath $tmp -Force; Stop-Install "the download isn't the agent" }
-# Pin the exact agent if you want to: take the sum from the dashboard (or a
-# copy you already trust) and pass -Sha256. Without it, https is what stands
-# between this file and the network.
+if (-not $Sha256) { Write-Host "analytics-agent: WARNING: this install script has no checksum in it (run from the source?), so the download isn't checked." -ForegroundColor Yellow }
 if ($Sha256) {
     $got = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($got -ne $Sha256.ToLowerInvariant()) { Remove-Item -LiteralPath $tmp -Force; Stop-Install "the agent's checksum is $got, not the $Sha256 you asked for; nothing installed" }

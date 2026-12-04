@@ -7,8 +7,22 @@ script (standard library only) run by systemd. The protocol it follows is
 
 ```bash
 curl -fsSL https://YOUR_COLLECTOR_URL/downloads/agent/install.sh -o /tmp/agent-install.sh
+echo "INSTALL_SH_SUM  /tmp/agent-install.sh" | sha256sum -c - &&
 sudo ANALYTICS_ENDPOINT=https://YOUR_COLLECTOR_URL ANALYTICS_SITE_ID=YOUR_SITE_ID sh /tmp/agent-install.sh
 ```
+
+Take the command from the dashboard, which fills in `INSTALL_SH_SUM`. That line
+checks the install script before it runs, and the script checks the agent and
+its service file against the sums `build.sh` wrote into it, so a collector
+serving other files than the ones built installs nothing.
+`ANALYTICS_AGENT_SHA256` pins another agent (one you built yourself). It only
+helps while the dashboard isn't changed too: whoever controls the page the
+command is copied from can show another command.
+
+`build.sh` copies the agent to the collector, writes those sums, and writes the
+install script's own sum into `frontend/src/features/security/agentRelease.js`.
+Deploy the frontend with every build, or the dashboard's command refuses the
+new script.
 
 It asks for the site secret, writes `/etc/analytics-agent.json` (root only),
 fetches the rules once and starts the `analytics-agent` service. The backend:
@@ -810,8 +824,8 @@ on this server (lost with it, as the page warns), and a part or a whole run
 can be downloaded from us instead: kept a day, encrypted here for the one
 browser that asked, so we can't open it (Basic and Pro, or a $3 add-on on
 Free). It is made in `"temp_dir"` (default the state folder), which needs
-room for it. A restore from the dashboard only with
-`"allow_restore": true`; it backs up what it replaces first and undoes itself
+room for it. A download from the dashboard only with `"allow_download": true`,
+and a restore only with `"allow_restore": true`; it backs up what it replaces first and undoes itself
 if anything fails. Every key, and how a restore goes:
 [`sdk/protocols/backups.md`](../protocols/backups.md).
 

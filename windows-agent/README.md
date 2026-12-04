@@ -17,12 +17,19 @@ In an elevated PowerShell on the server:
 ```powershell
 [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
 Invoke-WebRequest https://COLLECTOR/downloads/agent/windows/install.ps1 -UseBasicParsing -OutFile $env:TEMP\agent-install.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\agent-install.ps1 -Endpoint https://COLLECTOR -SiteId SITE_ID
+if ((Get-FileHash $env:TEMP\agent-install.ps1 -Algorithm SHA256).Hash -eq 'INSTALL_PS1_SUM') { powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\agent-install.ps1 -Endpoint https://COLLECTOR -SiteId SITE_ID } else { Write-Error 'The install script is not the one this dashboard expects, so nothing was run.' }
 ```
+
+Take the command from the dashboard, which fills in `INSTALL_PS1_SUM`. The
+`if` checks the install script before it runs (one line, because in a pasted
+block a `throw` stops only its own line), and the script checks the agent
+against the sum `build.sh` wrote into it. `build.sh` also writes the script's
+own sum into `frontend/src/features/security/agentRelease.js`: deploy the
+frontend with every build, or the dashboard's command refuses the new script.
 
 The first line is for Windows Server 2016 and older, whose PowerShell
 doesn't offer TLS 1.2 by itself. It asks for the site secret (or reads `ANALYTICS_SITE_SECRET`). `-Sha256`
-(or `ANALYTICS_AGENT_SHA256`) pins the agent's checksum. The endpoint must be
+(or `ANALYTICS_AGENT_SHA256`) pins another agent (one you built yourself). The endpoint must be
 https (`ANALYTICS_INSECURE=1` allows http for a local collector).
 
 The installer:
@@ -197,8 +204,8 @@ us instead: kept a day, encrypted here for the one browser that asked (Basic
 and Pro, or a $3 add-on on Free), made in `"temp_dir"` first.
 
 The backups run in a process of their own (`backup-worker`), which the agent
-starts, so a long one never holds up the firewall. A restore from the dashboard
-only with `"allow_restore": true`; it backs up what it replaces first and
+starts, so a long one never holds up the firewall. A download from the dashboard
+only with `"allow_download": true`, and a restore only with `"allow_restore": true`; it backs up what it replaces first and
 undoes itself if anything fails.
 
     analytics-agent.ps1 backup              back up now
