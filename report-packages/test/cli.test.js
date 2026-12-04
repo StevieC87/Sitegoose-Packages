@@ -65,6 +65,7 @@ test("sends the packages, marked, as a build report", async () => {
     assert.equal(body.site_id, SITE);
     assert.equal(body.host, "build");
     assert.equal(body.source, "build");
+    assert.equal(body.manager, "npm");
     assert.equal(body.truncated, false);
     assert.equal(body.packages.length, 2);
     assert.equal(body.packages.find((p) => p.name === "react").direct, true);

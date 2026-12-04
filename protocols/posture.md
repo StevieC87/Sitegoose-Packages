@@ -170,7 +170,7 @@ posture either, and the answer says `enabled: false`.
   container is created or removed (`/var/lib/docker/containers`): once that
   has been quiet five minutes, and at most once an hour.
 
-**Report now** (agent 0.11.0 on). The dashboard's Security check can set
+**Update server reports** (agent 0.11.0 on). The dashboard's Security check can set
 `user_sites.posture_report_request` (backend `security/reportNow.js`). While
 that request is open, the collector's answer to every resources report
 (`resources.md`, every five minutes) carries `"posture_report": "<id>"`, 24

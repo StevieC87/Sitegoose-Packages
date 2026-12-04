@@ -20,6 +20,9 @@ const path = require("node:path");
 // bun.lockb, bun's binary lock file before 1.2, is not among them (see
 // bunPackages).
 const LOCK_FILES = ["npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"];
+// The tool that wrote each lock file, sent as the report's `manager` so the
+// dashboard's Updates tab shows the install command that tool takes.
+const MANAGERS = { "npm-shrinkwrap.json": "npm", "package-lock.json": "npm", "pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn", "bun.lock": "bun" };
 
 // The packages the project asks for itself, from package.json. Production
 // only, to match the lock file: devDependencies never reach a visitor.
@@ -837,7 +840,7 @@ function collect(dir) {
       const text = fs.readFileSync(file, "utf8");
       const workspaces = readWorkspaces(dir, workspacePatterns(name, text, manifest), warnings);
       const packages = parseLock(name, text, manifest, workspaces);
-      return { packages, lockFile: file, manifest: Boolean(manifest), warnings, failed, binaryLock: null };
+      return { packages, lockFile: file, manager: MANAGERS[name], manifest: Boolean(manifest), warnings, failed, binaryLock: null };
     } catch (error) {
       if (error.code !== "ENOENT") failed.push({ file, message: error.message });
     }
@@ -851,5 +854,5 @@ function collect(dir) {
 
 module.exports = {
   collect, parseLock, workspacePatterns, workspaceGlob, lockPackages, pnpmPackages, yarnPackages, bunPackages,
-  directNames, LOCK_FILES,
+  directNames, LOCK_FILES, MANAGERS,
 };

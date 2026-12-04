@@ -512,7 +512,7 @@ permission or a file, and it sends no file's contents. The protocol is
   distribution's notices, which can miss holes in them.
 - `analytics-agent posture` lists what it would report (and reports it).
 - It reports about two minutes after the agent starts (after a reboot, say),
-  unless its last report is under an hour old. And **Report now** on the
+  unless its last report is under an hour old. And **Update server reports** on the
   Security check asks for a report within about five minutes (0.11.0 on); the
   check then runs again by itself.
 - The operating system's name and version go with it, so an unsupported release

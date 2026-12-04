@@ -163,6 +163,7 @@ test("manual refresh rereads the lockfile, acknowledges once, and retries failed
     assert.equal(sent.length, 2);
     assert.equal(sent[1].packages.find(p => p.name === "express").version, "5.0.0");
     assert.equal(sent[1].refresh_id, request.inventory_refresh.id);
+    assert.equal(sent[1].manager, "npm");
     await listener({ inventory_refresh: { id: "b".repeat(24), at: new Date(Date.now() - 180000).toISOString() } });
     assert.equal(sent.length, 2);
   } finally { inventory.close(); fs.rmSync(dir, { recursive: true, force: true }); }

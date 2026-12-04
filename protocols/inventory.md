@@ -96,6 +96,11 @@ dashboard call an unsupported runtime a problem on a site that has no runtime.
   `org.springframework:spring-core`). `version` as the lock file or the
   software gives it, without a leading `v`: letters, digits and `.+_~:-`, so
   `1.2.3-SNAPSHOT`, `5.3.9.RELEASE` and `24.0.7+incompatible` are kept.
+- `manager`: optional, Node only: the tool whose lock file the `npm` rows
+  came from, `npm` (`package-lock.json`, `npm-shrinkwrap.json`), `pnpm`,
+  `yarn` or `bun`; left out with no lock file. The dashboard's fix lines then
+  read `pnpm add name@1.2.3` rather than `npm install name@1.2.3` (and npm's
+  when the servers with a package disagree). Anything else is dropped.
 - `active`: WordPress only; inactive plugins still count (their files can
   still be reached), but say so.
 - `direct`: optional, `true` for a package the site asks for by name in its

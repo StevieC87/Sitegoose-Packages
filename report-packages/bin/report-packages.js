@@ -182,6 +182,7 @@ async function main(argv, env) {
     // these however long it is between deploys, because a site that hasn't
     // been rebuilt is still running exactly these packages.
     source: "build",
+    manager: found.manager,
     packages,
     truncated: found.packages.length > MAX_PACKAGES,
   };

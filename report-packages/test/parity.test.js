@@ -215,3 +215,8 @@ test("both copies agree on what package.json declares", { skip: sibling ? false 
     assert.deepEqual([...here.directNames(manifest)].sort(), [...sibling.directNames(manifest)].sort(), name);
   }
 });
+
+test("both name the same package manager for each lock file", { skip: !sibling }, () => {
+  assert.deepEqual(here.MANAGERS, sibling.MANAGERS);
+  assert.deepEqual(Object.keys(here.MANAGERS).sort(), [...here.LOCK_FILES].sort());
+});

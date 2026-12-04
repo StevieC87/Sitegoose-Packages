@@ -23,6 +23,9 @@ const MAX_PACKAGES = 5000;
 // bun.lockb, bun's binary lock file before 1.2, is not among them (see
 // bunPackages).
 const LOCK_FILES = ["npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"];
+// The tool that wrote each lock file, sent as the report's `manager` so the
+// dashboard's Updates tab shows the install command that tool takes.
+const MANAGERS = { "npm-shrinkwrap.json": "npm", "package-lock.json": "npm", "pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn", "bun.lock": "bun" };
 
 // The packages the app itself asks for, from its package.json: the ones the
 // owner chose, as opposed to the hundreds those depend on. Production only,
@@ -835,12 +838,13 @@ function createInventory(core, options = {}) {
     return found;
   }
 
+  // { list, manager }: the packages, and the tool whose lock file they came from.
   async function packages() {
     const project = await readManifest();
     for (const name of LOCK_FILES) {
       try {
         const text = await fs.promises.readFile(path.join(dir, name), "utf8");
-        return parseLock(name, text, project, await readWorkspaces(workspacePatterns(name, text, project)));
+        return { list: parseLock(name, text, project, await readWorkspaces(workspacePatterns(name, text, project))), manager: MANAGERS[name] };
       } catch (error) {
         if (error.code !== "ENOENT") log(`could not read ${name}:`, error.message);
       }
@@ -850,7 +854,7 @@ function createInventory(core, options = {}) {
     const binary = await fs.promises.access(path.join(dir, "bun.lockb")).then(() => true, () => false);
     if (binary) log("bun.lockb is binary and can't be read; run `bun install --save-text-lockfile` to write bun.lock beside it");
     // No lock file: the Node version alone.
-    return [];
+    return { list: [], manager: null };
   }
 
   async function report(refreshId = null) {
@@ -860,7 +864,7 @@ function createInventory(core, options = {}) {
     let wait = RETRY_S;
     try {
       if (core.isOn("inventory")) {
-        const list = await packages();
+        const { list, manager } = await packages();
         const res = await core.send("inventory", "/events/inventory", {
           auth: "bearer",
           body: {
@@ -869,6 +873,7 @@ function createInventory(core, options = {}) {
             host,
             at: new Date().toISOString(),
             runtime: { node: process.versions.node },
+            ...(manager ? { manager } : {}),
             packages: list.slice(0, MAX_PACKAGES),
             truncated: list.length > MAX_PACKAGES,
           },
@@ -913,5 +918,5 @@ function createInventory(core, options = {}) {
 
 module.exports = {
   createInventory, parseLock, workspacePatterns, workspaceGlob, lockPackages, pnpmPackages, yarnPackages, bunPackages,
-  directNames, LOCK_FILES,
+  directNames, LOCK_FILES, MANAGERS,
 };
