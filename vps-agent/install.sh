@@ -31,6 +31,12 @@ fail() { echo "analytics-agent: $*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || fail "run it as root (sudo)"
 command -v python3 >/dev/null 2>&1 || fail "python3 is needed (apt install python3, dnf install python3...)"
+# A config that can't be read is never replaced: that would drop its
+# backups, databases and other sites without a word.
+if [ -e /etc/analytics-agent.json ]; then
+  python3 -c 'import json, sys; sys.exit(not isinstance(json.load(open("/etc/analytics-agent.json")), dict))' 2>/dev/null \
+    || fail "/etc/analytics-agent.json isn't valid JSON, so nothing was installed: fix it (python3 -m json.tool /etc/analytics-agent.json shows where), then run this again"
+fi
 command -v systemctl >/dev/null 2>&1 || fail "systemd is needed to run it as a service"
 [ -n "${ANALYTICS_ENDPOINT:-}" ] || fail "set ANALYTICS_ENDPOINT (the collector's URL)"
 [ -n "${ANALYTICS_SITE_ID:-}" ] || fail "set ANALYTICS_SITE_ID"
@@ -125,17 +131,15 @@ umask 077
 ANALYTICS_SITE_ID="$ANALYTICS_SITE_ID" ANALYTICS_SECRET="$secret" ANALYTICS_ENDPOINT="$endpoint" ANALYTICS_BACKEND="$backend" ANALYTICS_WEBROOT="$webroot" ANALYTICS_WEBROOT_GIVEN="$webroot_given" \
 python3 -c '
 import json, os
-try:
-    config = json.load(open("/etc/analytics-agent.json"))
-except Exception:
-    config = {}
-if not isinstance(config, dict):
-    config = {}
+# Checked above: an object, or no file yet.
+config = json.load(open("/etc/analytics-agent.json")) if os.path.exists("/etc/analytics-agent.json") else {}
 config.update({"site_id": os.environ["ANALYTICS_SITE_ID"], "secret": os.environ["ANALYTICS_SECRET"], "endpoint": os.environ["ANALYTICS_ENDPOINT"], "backend": os.environ["ANALYTICS_BACKEND"]})
 roots = [r.strip() for r in os.environ["ANALYTICS_WEBROOT"].split(",") if r.strip()]
 if os.environ["ANALYTICS_WEBROOT_GIVEN"] == "1" or "files_roots" not in config:
     config["files_roots"] = roots
 print(json.dumps(config, indent=2))' > /etc/analytics-agent.json.new
+# The config as it was, kept beside it until the next install.
+[ ! -e /etc/analytics-agent.json ] || cp -p /etc/analytics-agent.json /etc/analytics-agent.json.before-install
 mv /etc/analytics-agent.json.new /etc/analytics-agent.json
 chmod 600 /etc/analytics-agent.json
 

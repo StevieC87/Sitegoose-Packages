@@ -143,7 +143,12 @@ the last one.
 - `repository` never carries a password (`user:pass@` is taken out).
 - `setup`: why backups can't run at all, else `null`: `restic_missing`,
   `restic_old` (before 0.17), `no_password`, `wrong_password`, `repository`
-  (the storage can't be reached or refused). `setup_detail` says it in words.
+  (the storage can't be reached or refused), `removed` (the server backed up
+  before and its config has lost the `backups` section, as an edit or a
+  reinstall can do). `setup_detail` says it in words.
+- A `removed` report carries no `settings`, `runs` or `repo_bytes`: the
+  collector keeps what the server last sent, so the page still shows where
+  the backups are. The agent remembers the shown repository for it.
 - `can_download`: the repository is an S3 bucket, so a link to it can be made.
 - `allow_download`, `allow_restore`: the config's own switches. A request the
   server doesn't allow is answered `failed` with an error naming the switch.

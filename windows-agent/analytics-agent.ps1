@@ -67,7 +67,7 @@ try { Add-Type -AssemblyName System.Numerics -ErrorAction SilentlyContinue } cat
 
 # ---- Constants -------------------------------------------------------------------
 
-$script:AgentVersion = '0.3.0'
+$script:AgentVersion = '0.3.1'
 $script:RulePrefix = 'AnalyticsAgent'
 $script:FwGroup = 'AnalyticsAgent'
 $script:FwDescription = 'Written by the analytics agent; changed in place. Remove with: analytics-agent.ps1 clear'
@@ -2650,6 +2650,7 @@ $script:BackupHealthWait = 60
 $script:RestorePauseMinutes = 120
 $script:BackupWorker = $null
 $script:BackupWorkerAt = 0.0
+$script:BackupRemovedAt = 0.0
 $script:RunIdPattern = '^\d{8}T\d{6}Z$'
 $script:DbNamePattern = '^[A-Za-z0-9_$.-]{1,128}$'
 $script:MysqlSystem = @('information_schema', 'performance_schema', 'sys', 'mysql')
@@ -3314,6 +3315,9 @@ function Send-BackupReport {
         try { if ($st.Code -eq 0) { $repoBytes = [long](ConvertFrom-Json $st.Out).total_size } } catch { }
     }
     $state = Read-BackupState $Bc
+    # Kept, so a config that loses its "backups" section can still say where they are.
+    $shown = Get-ShownRepository $Bc.repository
+    if ([string]$state.repository -ne $shown) { $state.repository = $shown; Save-BackupState $Bc $state }
     $plan = Get-BackupSchedule $Bc $state
     $sent = @($runs | Select-Object -First $script:BackupRunsSent | ForEach-Object {
             [ordered]@{ run = $_.run; at = $_.at; trigger = $_.trigger; items = @($_.items | ForEach-Object { [ordered]@{ name = $_.name; kind = $_.kind; snapshot = $_.snapshot; bytes = $_.bytes } }) }
@@ -4233,6 +4237,28 @@ function Invoke-BackupWorker {
     } finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
 }
 
+function Send-BackupRemovedReport {
+    # This server backed up before, and its config no longer has a "backups"
+    # section (lost in an edit or a reinstall): said as a setup problem, so the
+    # page says why instead of only "no report". Never backed up here: nothing.
+    param($Config, [string]$ConfigPath)
+    $file = Join-Path $Config.state_dir 'backups.json'
+    if (-not (Test-Path -LiteralPath $file)) { return $false }
+    try { $state = ConvertFrom-Json ([IO.File]::ReadAllText($file)) } catch { return $false }
+    if (-not $state.last) { return $false }
+    $where = ''
+    if ($state.repository) { $where = ' ({"repository": "' + $state.repository + '"} was the one used)' }
+    $body = [ordered]@{
+        v = $script:ProtocolVersion; site_id = $Config.site_id; host = (Get-ServerName); client = ('windows-agent/' + $script:AgentVersion)
+        restic = $null; setup = 'removed'
+        setup_detail = ('The "backups" section is gone from {0}, so nothing is backed up. Put it back{1} and restart the agent.' -f $ConfigPath, $where)
+        last = $state.last; check = $state.check
+    }
+    $res = Invoke-Collector $Config 'POST' '/events/backups' $body @{} (Get-BackupUserAgent)
+    if ($res.Status -ne 200 -and $res.Status -ne 202) { Write-AgentLog "collector answered $($res.Status) to the backups report"; return $false }
+    return $true
+}
+
 function Start-BackupWorker {
     # From the agent's loop: the worker running when backups are set up,
     # started again (at most once a minute) if it stopped.
@@ -4241,7 +4267,10 @@ function Start-BackupWorker {
     if ($now - $script:BackupWorkerAt -lt 60) { return }
     $script:BackupWorkerAt = $now
     if ($script:BackupWorker -and -not $script:BackupWorker.HasExited) { return }
-    if (-not (Get-BackupConfig $Config)) { return }
+    if (-not (Get-BackupConfig $Config)) {
+        if ($now - $script:BackupRemovedAt -ge $script:BackupReportEvery) { $script:BackupRemovedAt = $now; [void](Send-BackupRemovedReport $Config $ConfigPath) }
+        return
+    }
     $shell = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $shell

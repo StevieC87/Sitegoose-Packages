@@ -1434,7 +1434,7 @@ class AppsReporting(unittest.TestCase):
         path, body = self.sent[0]
         self.assertEqual(path, "/events/apps")
         self.assertEqual((body["v"], body["client"]), (1, "vps-agent/" + agent.VERSION))
-        self.assertEqual(agent.VERSION, "0.12.0")
+        self.assertEqual(agent.VERSION, "0.13.0")
         for minutes in (1, 5, 10, 30):
             job.tick(t + minutes * 60)
         self.assertEqual(len(self.sent), 1, "nothing changed")

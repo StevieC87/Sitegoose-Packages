@@ -28,6 +28,8 @@ results; nothing in the answer names a check.
 | `http` | One `GET`, no redirect followed, answers 2xx or 3xx (5 s); with `expect_ok`, the body is JSON with `"ok": true`. |
 | `unit` | The systemd unit's `ActiveState` is `active` or `reloading`. |
 | `process` | A process of that name runs (`/proc/*/comm` or its program's file name). |
+| `ping` | Agent 0.13.0 on. Any of three pings with the system's `ping` (2 s each) answers. Sends `ms` (the average) and `loss_pct`. |
+| `dns` | Agent 0.13.0 on. The domain's A record is found: through `server` (UDP, port 53) when one is named, else the machine's own resolver. |
 | `container` | Docker says `running` and not `(unhealthy)`; Podman: its cgroup exists (its health check isn't read); Kubernetes: `crictl` says `CONTAINER_RUNNING`. Found only, never listed. |
 
 Found by the agent (`auto: true`): systemd `.service` units of databases,
@@ -64,11 +66,12 @@ the other server modules: the site's ID in the body, `Authorization: Bearer
 | `server_name` | Required. The machine, as the other modules name it (the host name). At most 100 characters. Compared lower-cased. |
 | `checks` | Required, may be empty. At most 50 are kept; the first of each `name` (compared lower-cased). |
 | `name` | Required. At most 80 characters; control characters are dropped. |
-| `type` | Required: `tcp`, `http`, `unit`, `process` or `container`. |
+| `type` | Required: `tcp`, `http`, `ping`, `dns`, `unit`, `process` or `container`. |
 | `ok` | Required boolean: whether it runs. A check without it is not kept. |
 | `target` | What is checked, as shown. An `http` address loses any user, password, query and fragment (the agent sends it so, and the collector strips it again). At most 200 printable characters. |
 | `detail` | Why it isn't up (`Connection refused`, `Answered 503`, `failed`, `Exited (1) 1 minute ago`). Dropped when `ok`. At most 200. |
-| `ms` | How long a `tcp` or `http` check took. Null otherwise. |
+| `ms` | How long a `tcp`, `http`, `ping` (the average) or `dns` check took. Null otherwise. |
+| `loss_pct` | A `ping` check's share of pings with no answer, 0–100. |
 | `auto` | Found by the agent rather than listed in its config. |
 | `for_s` | Seconds it has been as it is now, as far as the agent knows (it starts again from 0 when the agent restarts). Stored as `since`. |
 
@@ -107,6 +110,15 @@ named `<name>` (rootless `<user>/<name>`), Kubernetes ones
 `<namespace>/<pod>/<container>`. v1 has a tree per controller: `memory/`,
 and `cpu,cpuacct`, `cpuacct` or `cpu`. The unit name and the 64-character
 container ID are checked first, so neither can climb out of the tree.
+
+From agent 0.13.0 a container also carries `net_rx_mbs` and `net_tx_mbs`:
+megabytes a second in and out of its own network namespace, from two
+readings of `/proc/<pid>/net/dev` for one of its processes, as for its CPU.
+A container on the host's network (`network_mode: host`) has none of its own
+and sends neither; the machine's own figures already have it.
+
+A `tcp`, `http`, `ping` or `dns` check's `ms` and `loss_pct` are stored the
+same way, one row a minute, for its response-time chart.
 
 The collector stores each reading as a row of `server_service_usage` (through
 the `rows.server_service_usage` queue), beside the document below. On the

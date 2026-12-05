@@ -162,7 +162,7 @@ Describe 'the services report' {
         $script:Sent.Count | Should -Be 1
         $script:Sent[0].Path | Should -Be '/events/services'
         $body = ConvertFrom-Json $script:Sent[0].Body
-        ($body.v, $body.client, $body.site_id) | Should -Be @(1, 'windows-agent/0.3.0', 'aaaaaaaaaaaaaaaaaaaaaaaa')
+        ($body.v, $body.client, $body.site_id) | Should -Be @(1, 'windows-agent/0.3.1', 'aaaaaaaaaaaaaaaaaaaaaaaa')
         $c = @($body.checks)[0]
         ($c.name, $c.type, $c.ok, $c.mem_mb, $c.for_s, $c.auto) | Should -Be @('W3SVC', 'unit', $true, 50, 0, $true)
         $script:Sent[0].Body | Should -Not -Match '"Pid"'

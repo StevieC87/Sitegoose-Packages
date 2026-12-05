@@ -336,6 +336,75 @@ Rules, each for a reason that cost something to learn:
   optional as the rest. `proc_key` is the one string: up to 32 characters of
   letters, digits, `-` and `_`; anything else is stored as `''`.
 
+### Hardware (server agent 0.13.0 on)
+
+Optional on each row, like every other figure, and sent only by a client that
+can read them — in practice the server agent on a machine of its own. Every
+list is at most 32 entries (GPUs 8), and every name at most 60 printable
+characters.
+
+```json
+"temps": [{ "name": "k10temp Tctl", "c": 54.2, "crit": 95 }, { "name": "nvme Composite", "c": 41 }],
+"fans": [{ "name": "nct6775 CPU fan", "rpm": 1180 }],
+"gpus": [{ "name": "GeForce RTX 3050 Ti", "util_pct": 23, "mem_used_mb": 312, "mem_total_mb": 4096, "power_w": 11.4 }],
+"disk_io": [{ "name": "nvme0n1", "read_mbs": 0.4, "write_mbs": 2.1 }],
+"mem_arc_mb": 2048
+```
+
+- `temps`: degrees Celsius, from `/sys/class/hwmon/*/temp*_input`, named by
+  the chip's `name` and the sensor's own `temp*_label` (`sensors` names them
+  so). `crit` is the chip's own critical mark (`temp*_crit`) when it has one;
+  the dashboard's heat alert uses only that, never a figure of ours. A GPU
+  whose driver has no hwmon chip (Nvidia) sends its temperature here under its
+  own name. Outside -40 to 150 is a sensor that isn't wired up, and not sent.
+- `fans`: revolutions a minute, `fan*_input`.
+- `gpus`: `util_pct` 0–100 busy over the last sample, memory in megabytes,
+  `power_w` watts. Nvidia's from `nvidia-smi --query-gpu` when it is
+  installed; AMD's from `gpu_busy_percent`, `mem_info_vram_*` and the card's
+  hwmon `power1_average`. Intel's driver publishes no use figure, so an Intel
+  GPU is not sent. Each field is optional; `[N/A]` is left out.
+- `disk_io`: each whole disk's reads and writes, megabytes a second over the
+  interval, as `disk_read_mbs`/`disk_write_mbs` add them up (partitions,
+  loop, RAM and device-mapper devices left out).
+- `mem_arc_mb`: the ZFS ARC. The kernel counts it as used, though ZFS hands
+  it back when asked, so the dashboard shows it apart from the rest of used.
+
+Stored as parallel arrays in `server_resources` (`temp_names`/`temp_c`/
+`temp_crit_c`, `fan_names`/`fan_rpm`, `gpu_names`/`gpu_util_pct`/
+`gpu_mem_used_mb`/`gpu_mem_total_mb`/`gpu_power_w`, `disk_io_names`/
+`disk_io_read_mbs`/`disk_io_write_mbs`) and `mem_arc_mb`, migration
+`clickhouse_worker/migrations/20261205_server_hardware.sql`. A GPU figure
+missing for one GPU is a null in its place; `temp_crit_c` 0 means none.
+
+### Disk health (server agent 0.13.0 on)
+
+Beside `rows`, at most once an hour, the body can carry `disk_health`:
+
+```json
+"disk_health": {
+  "disks": [{ "name": "/dev/sda", "model": "WDC WD40EFRX", "smart": "passed", "temp_c": 38, "hours": 21000,
+              "reallocated": 8, "pending": 0 },
+            { "name": "/dev/nvme0", "model": "Samsung 980", "smart": "passed", "wear_pct": 7 }],
+  "raid": [{ "name": "md1", "level": "raid1", "devices": 2, "working": 1, "state": "degraded" }],
+  "pools": [{ "name": "tank", "health": "online", "size_mb": 3814697, "used_mb": 953674,
+              "scrub_errors": 0, "scrub_at": "Sun Dec  1 01:26:04 2026" }]
+}
+```
+
+- `disks`: from `smartctl -j -H -A -i -n standby` when smartmontools is
+  installed (`-n standby`: a sleeping disk is skipped, never spun up), else an
+  eMMC card's own `life_time` and `pre_eol_info`. `smart` is `passed` or
+  `failed`, or left out when the disk didn't say; `wear_pct` is NVMe's
+  percentage used (it can pass 100) or eMMC's estimate in steps of 10;
+  `reallocated` and `pending` are ATA attributes 5 and 197, raw.
+- `raid`: each array in `/proc/mdstat`: `state` `ok`, `degraded` (fewer
+  working members than it has, or not active) or `rebuilding`.
+- `pools`: `zpool list -Hp` and `zpool status`, when ZFS is installed;
+  `health` is zpool's, lower-cased.
+- Up to 16 of each. The collector keeps only the newest report per site and
+  server, in Mongo `server_disk_health`; a failing disk or a degraded array or
+  pool raises the disk-health alert.
+
 The answer (`202`): `{ "v": 1, "enabled": true, "every": 300, "stored": 2 }`.
 It can also carry `disk_scan` (`disk-usage.md`, "Scan now") and
 `posture_report` (`posture.md`, "Update server reports"), each an id the agent acts on once

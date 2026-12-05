@@ -120,6 +120,19 @@ Describe 'the backups section' {
     }
 }
 
+Describe 'a config that lost its backups' {
+    It 'says so, with the repository it used, once it backed up here' {
+        $cfg = New-BackupTestConfig (Join-Path $TestDrive 'r') $null
+        Mock Invoke-Collector { $global:Sent = $Body; @{ Status = 202 } }
+        Send-BackupRemovedReport $cfg 'C:\cfg.json' | Should -BeFalse
+        [IO.File]::WriteAllText((Join-Path $cfg.state_dir 'backups.json'), '{"last": {"state": "ok"}, "repository": "D:\\backups"}')
+        Send-BackupRemovedReport $cfg 'C:\cfg.json' | Should -BeTrue
+        $global:Sent.setup | Should -Be 'removed'
+        $global:Sent.setup_detail | Should -Match ([regex]::Escape('{"repository": "D:\backups"}'))
+        $global:Sent.Contains('settings') | Should -BeFalse
+    }
+}
+
 Describe 'database passwords' {
     BeforeAll { $bc = Get-BackupConfig (New-BackupTestConfig (Join-Path $TestDrive 'p') @{ repository = 'C:\repo' }) }
     It 'MySQL reads its password from a file, not the command line' {

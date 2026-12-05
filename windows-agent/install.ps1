@@ -171,11 +171,14 @@ $icacls = Join-Path $env:windir 'System32\icacls.exe'
 # An earlier config keeps its own settings; the site, secret and endpoint are these.
 $config = [ordered]@{}
 if (Test-Path -LiteralPath $ConfigFile) {
-    try {
-        $old = ConvertFrom-Json ([IO.File]::ReadAllText($ConfigFile))
-        # The folders are always the defaults inside this one (the agent refuses others).
-        foreach ($p in $old.PSObject.Properties) { if (@('state_dir', 'page_dir') -notcontains $p.Name) { $config[$p.Name] = $p.Value } }
-    } catch { Write-Host 'The old config is not valid JSON: writing a new one.' }
+    # A config that can't be read is never replaced: that would drop its
+    # backups, databases and other sites without a word.
+    try { $old = ConvertFrom-Json ([IO.File]::ReadAllText($ConfigFile)) } catch { $old = $null }
+    if ($old -isnot [System.Management.Automation.PSCustomObject]) { Stop-Install "$ConfigFile isn't valid JSON, so the config was left as it is: fix it, then run this again" }
+    # The folders are always the defaults inside this one (the agent refuses others).
+    foreach ($p in $old.PSObject.Properties) { if (@('state_dir', 'page_dir') -notcontains $p.Name) { $config[$p.Name] = $p.Value } }
+    # The config as it was, kept beside it until the next install.
+    Copy-Item -LiteralPath $ConfigFile -Destination ($ConfigFile + '.before-install') -Force
 }
 $config['site_id'] = $SiteId.ToLowerInvariant()
 $config['secret'] = $secret

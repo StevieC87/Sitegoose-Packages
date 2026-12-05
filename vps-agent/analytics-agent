@@ -157,7 +157,7 @@ import zipfile
 import zlib
 from datetime import datetime, timezone
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 CONFIG_FILE = os.environ.get("ANALYTICS_AGENT_CONFIG", "/etc/analytics-agent.json")
 DEFAULTS = {
     "site_id": "",
@@ -4185,6 +4185,9 @@ def posture_facts(config):
         facts["kernel"] = os.uname().release
     except Exception:
         pass
+    model = cpu_model(read_text("/proc/cpuinfo", 262144))
+    if model:
+        facts["cpu_model"] = model
     if config.get("files_roots"):
         facts["webroot"] = config["files_roots"][0]
     return facts
@@ -5260,6 +5263,370 @@ def limits_fields(before, after, reader=read_text):
     return out
 
 
+# ---- Sensors, GPUs, ZFS and each disk (resources.md, "Hardware") --------------
+#
+# Read where the kernel already publishes them, or from a vendor's own tool
+# when it is installed; nothing is installed and nothing is guessed. A machine
+# without a sensor (most VPSes) sends no such field, and the dashboard leaves
+# that chart out.
+
+HW_MAX = 32
+GPU_MAX = 8
+HW_NAME_CHARS = 60
+HW_TIMEOUT = 10
+# Disk health is slow to change and smartctl wakes nothing, but it still asks
+# each disk: once an hour is plenty.
+DISK_HEALTH_EVERY = 3600
+DISK_HEALTH_MAX = 16
+HWMON_ROOT = "/sys/class/hwmon"
+DRM_ROOT = "/sys/class/drm"
+
+
+def _listed(lister, path):
+    try:
+        return sorted(lister(path))
+    except OSError:
+        return []
+
+
+def _number(text):
+    try:
+        return float(str(text).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _hw_name(text):
+    return printable(str(text or "").strip(), HW_NAME_CHARS)
+
+
+def hwmon_readings(root=HWMON_ROOT, reader=read_text, lister=os.listdir):
+    """(temperatures, fans) from every hwmon chip: [{"name", "c", "crit"}] and
+    [{"name", "rpm"}]. Each is named by its chip and its own label, as
+    `sensors` names them. A reading the kernel can't give is skipped."""
+    temps, fans = [], []
+    for chip in _listed(lister, root):
+        base = os.path.join(root, chip)
+        chip_name = _hw_name(reader(os.path.join(base, "name"), 128)) or chip
+        files = _listed(lister, base)
+        for file in files:
+            match = re.match(r"^(temp|fan)(\d+)_input$", file)
+            if not match:
+                continue
+            kind, index = match.groups()
+            value = _number(reader(os.path.join(base, file), 64))
+            if value is None:
+                continue
+            label = _hw_name(reader(os.path.join(base, "%s%s_label" % (kind, index)), 128))
+            name = _hw_name("%s %s" % (chip_name, label) if label else "%s %s%s" % (chip_name, kind, index))
+            if kind == "temp":
+                celsius = value / 1000.0
+                # -273 or a few hundred degrees is a sensor that isn't wired up.
+                if not -40 <= celsius <= 150:
+                    continue
+                crit = _number(reader(os.path.join(base, "temp%s_crit" % index), 64))
+                row = {"name": name, "c": round(celsius, 1)}
+                if crit is not None and 0 < crit / 1000.0 <= 150:
+                    row["crit"] = round(crit / 1000.0, 1)
+                temps.append(row)
+            elif 0 <= value <= 100000:
+                fans.append({"name": name, "rpm": int(value)})
+    return temps[:HW_MAX], fans[:HW_MAX]
+
+
+def nvidia_gpus(run=run_command, which=shutil.which):
+    """Each Nvidia GPU from nvidia-smi, when it is installed: name, use, memory
+    and power, plus its temperature for the temperatures chart."""
+    if not which("nvidia-smi"):
+        return []
+    result = run(["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,power.draw,temperature.gpu",
+                  "--format=csv,noheader,nounits"], HW_TIMEOUT)
+    if result.returncode != 0:
+        return []
+    out = []
+    for line in (result.stdout or "").splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 6 or not parts[0]:
+            continue
+        gpu = {"name": _hw_name(parts[0])}
+        for key, value in zip(("util_pct", "mem_used_mb", "mem_total_mb", "power_w", "temp_c"), parts[1:6]):
+            number = _number(value)  # "[N/A]" reads as None
+            if number is not None and number >= 0:
+                gpu[key] = round(number, 1)
+        out.append(gpu)
+    return out[:GPU_MAX]
+
+
+def amd_gpus(root=DRM_ROOT, reader=read_text, lister=os.listdir):
+    """Each AMD GPU from amdgpu's own files: busy percentage, VRAM and the
+    average power its hwmon reports. Intel's driver publishes no use figure,
+    so an Intel GPU sends nothing rather than a guess."""
+    out = []
+    for card in _listed(lister, root):
+        if not re.match(r"^card\d+$", card):
+            continue
+        device = os.path.join(root, card, "device")
+        busy = _number(reader(os.path.join(device, "gpu_busy_percent"), 32))
+        if busy is None:
+            continue
+        name = _hw_name(reader(os.path.join(device, "product_name"), 128)) or "AMD GPU %s" % card[4:]
+        gpu = {"name": name, "util_pct": round(min(100.0, max(0.0, busy)), 1)}
+        used = _number(reader(os.path.join(device, "mem_info_vram_used"), 32))
+        total = _number(reader(os.path.join(device, "mem_info_vram_total"), 32))
+        if used is not None:
+            gpu["mem_used_mb"] = round(used / 1048576, 1)
+        if total:
+            gpu["mem_total_mb"] = round(total / 1048576, 1)
+        for chip in _listed(lister, os.path.join(device, "hwmon")):
+            power = _number(reader(os.path.join(device, "hwmon", chip, "power1_average"), 32))
+            if power is None:
+                power = _number(reader(os.path.join(device, "hwmon", chip, "power1_input"), 32))
+            if power is not None:
+                gpu["power_w"] = round(power / 1e6, 1)
+                break
+        out.append(gpu)
+    return out[:GPU_MAX]
+
+
+def zfs_arc_mb(text):
+    """The ZFS ARC's size from /proc/spl/kstat/zfs/arcstats, in MB, or None.
+    The kernel counts it as used memory, though ZFS gives it back on demand."""
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[0] == "size":
+            try:
+                return int(fields[2]) // 1048576
+            except ValueError:
+                return None
+    return None
+
+
+def disk_counters_each(text):
+    """{disk: (bytes read, bytes written)} since boot, the same disks
+    disk_counters adds up."""
+    out = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 10:
+            continue
+        name = fields[2]
+        if IO_NOT_A_DISK.match(name) or IO_PARTITION.match(name):
+            continue
+        try:
+            out[name] = (int(fields[5]) * IO_SECTOR, int(fields[9]) * IO_SECTOR)
+        except ValueError:
+            continue
+    return out
+
+
+def disk_rates(before, after, seconds):
+    """[{"name", "read_mbs", "write_mbs"}] for each disk in both readings."""
+    out = []
+    for name in sorted(after):
+        if name not in (before or {}):
+            continue
+        read = rate_mbs(before[name][0], after[name][0], seconds)
+        write = rate_mbs(before[name][1], after[name][1], seconds)
+        if read is None or write is None:
+            continue
+        out.append({"name": name, "read_mbs": read, "write_mbs": write})
+    return out[:HW_MAX]
+
+
+def hardware_fields(reader=read_text, lister=os.listdir, run=run_command, which=shutil.which):
+    """The row's sensors, GPUs and ZFS ARC: only what this machine has."""
+    out = {}
+    temps, fans = hwmon_readings(reader=reader, lister=lister)
+    gpus = nvidia_gpus(run, which) + amd_gpus(reader=reader, lister=lister)
+    # nvidia-smi's own temperature: Nvidia's driver has no hwmon chip.
+    for gpu in gpus:
+        if "temp_c" in gpu:
+            temps.append({"name": gpu["name"], "c": gpu.pop("temp_c")})
+    if temps:
+        out["temps"] = temps[:HW_MAX]
+    if fans:
+        out["fans"] = fans
+    if gpus:
+        out["gpus"] = gpus[:GPU_MAX]
+    arc = zfs_arc_mb(reader("/proc/spl/kstat/zfs/arcstats"))
+    if arc is not None:
+        out["mem_arc_mb"] = arc
+    return out
+
+
+def cpu_model(text):
+    """The processor's name from /proc/cpuinfo: "model name" on x86, "Model"
+    or "Hardware" on ARM. Empty when it has none."""
+    found = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if sep and value.strip():
+            found.setdefault(key.strip().lower(), value.strip())
+    return _hw_name(found.get("model name") or found.get("model") or found.get("hardware") or "")
+
+
+# -- Disk health: S.M.A.R.T., RAID and ZFS pools, once an hour --------------------
+
+def smart_disks(run=run_command, which=shutil.which):
+    """Each disk smartctl can see, when it is installed: its verdict and the
+    few figures that warn before it fails. -n standby: a sleeping disk is
+    skipped, never spun up to be asked."""
+    if not which("smartctl"):
+        return []
+    scan = run(["smartctl", "--scan", "-j"], HW_TIMEOUT)
+    try:
+        devices = json.loads(scan.stdout or "{}").get("devices") or []
+    except ValueError:
+        return []
+    out = []
+    for device in devices[:DISK_HEALTH_MAX]:
+        path = str(device.get("name") or "")
+        if not re.match(r"^/dev/[A-Za-z0-9/_-]+$", path):
+            continue
+        args = ["smartctl", "-j", "-H", "-A", "-i", "-n", "standby", path]
+        if device.get("type"):
+            args[1:1] = ["-d", str(device["type"])[:20]]
+        result = run(args, HW_TIMEOUT)
+        try:
+            data = json.loads(result.stdout or "{}")
+        except ValueError:
+            continue
+        # Bit 1 of the exit status: the device couldn't be opened, or is asleep.
+        if result.returncode & 2 or not isinstance(data, dict):
+            continue
+        disk = {"name": printable(path, 40), "model": _hw_name(data.get("model_name") or "")}
+        passed = (data.get("smart_status") or {}).get("passed")
+        if passed is True or passed is False:
+            disk["smart"] = "passed" if passed else "failed"
+        temp = (data.get("temperature") or {}).get("current")
+        if isinstance(temp, (int, float)) and 0 < temp < 150:
+            disk["temp_c"] = temp
+        hours = (data.get("power_on_time") or {}).get("hours")
+        if isinstance(hours, int) and hours >= 0:
+            disk["hours"] = hours
+        nvme = data.get("nvme_smart_health_information_log") or {}
+        if isinstance(nvme.get("percentage_used"), int):
+            disk["wear_pct"] = min(255, max(0, nvme["percentage_used"]))
+        for attr in (data.get("ata_smart_attributes") or {}).get("table") or []:
+            if attr.get("id") in (5, 197) and isinstance((attr.get("raw") or {}).get("value"), int):
+                key = "reallocated" if attr["id"] == 5 else "pending"
+                disk[key] = attr["raw"]["value"]
+        out.append(disk)
+    return out
+
+
+def emmc_disks(root="/sys/block", reader=read_text, lister=os.listdir):
+    """eMMC wear without smartctl: the card's own life_time estimate (in
+    steps of 10%) and its pre-EOL state."""
+    out = []
+    for name in _listed(lister, root):
+        if not re.match(r"^mmcblk\d+$", name):
+            continue
+        life = reader(os.path.join(root, name, "device", "life_time"), 64).split()
+        eol = reader(os.path.join(root, name, "device", "pre_eol_info"), 64).strip()
+        levels = [int(v, 16) for v in life if re.match(r"^0x[0-9a-fA-F]+$", v)]
+        if not levels:
+            continue
+        disk = {"name": name, "model": _hw_name(reader(os.path.join(root, name, "device", "name"), 64))}
+        worst = max(levels)
+        if 1 <= worst <= 11:
+            disk["wear_pct"] = min(100, (worst - 1) * 10)
+        if eol in ("0x03", "0x3"):
+            disk["smart"] = "failed"
+        elif eol in ("0x01", "0x1", "0x02", "0x2"):
+            disk["smart"] = "passed"
+        out.append(disk)
+    return out[:DISK_HEALTH_MAX]
+
+
+def mdstat_arrays(text):
+    """Each Linux software RAID array in /proc/mdstat: level, its member
+    count against how many are working, and whether it is rebuilding."""
+    out = []
+    current = None
+    for line in text.splitlines():
+        head = re.match(r"^(md\S+)\s*:\s*(\S+)\s+(?:\(\S+\)\s+)?(raid\d+|linear)?", line)
+        if head:
+            current = {"name": head.group(1), "level": head.group(3) or "", "active": head.group(2) == "active"}
+            out.append(current)
+            continue
+        if current is None:
+            continue
+        count = re.search(r"\[(\d+)/(\d+)\]\s+\[([U_]+)\]", line)
+        if count:
+            current["devices"] = int(count.group(1))
+            current["working"] = int(count.group(2))
+        if re.search(r"\b(recovery|resync|reshape)\b", line):
+            current["rebuilding"] = True
+    for array in out:
+        degraded = not array["active"] or array.get("working", 0) < array.get("devices", 0)
+        array["state"] = "rebuilding" if array.get("rebuilding") else "degraded" if degraded else "ok"
+        array.pop("active", None)
+        array.pop("rebuilding", None)
+    return out[:DISK_HEALTH_MAX]
+
+
+def zfs_pools(run=run_command, which=shutil.which):
+    """Each ZFS pool, when zpool is installed: size, used, health and its last
+    scrub's date and errors."""
+    if not which("zpool"):
+        return []
+    listed = run(["zpool", "list", "-Hp", "-o", "name,size,alloc,health"], HW_TIMEOUT)
+    if listed.returncode != 0:
+        return []
+    out = []
+    for line in listed.stdout.splitlines()[:DISK_HEALTH_MAX]:
+        parts = line.split("\t")
+        if len(parts) < 4 or not re.match(r"^[A-Za-z0-9_.:-]+$", parts[0]):
+            continue
+        pool = {"name": parts[0][:60], "health": parts[3][:20].lower()}
+        size, alloc = _number(parts[1]), _number(parts[2])
+        if size:
+            pool["size_mb"] = int(size // 1048576)
+        if alloc is not None:
+            pool["used_mb"] = int(alloc // 1048576)
+        status = run(["zpool", "status", parts[0]], HW_TIMEOUT)
+        scan = re.search(r"scan:\s*scrub repaired \S+ in \S+ with (\d+) errors on (.+)", status.stdout or "")
+        if scan:
+            pool["scrub_errors"] = int(scan.group(1))
+            pool["scrub_at"] = scan.group(2).strip()[:40]
+        out.append(pool)
+    return out
+
+
+def disk_health(reader=read_text, lister=os.listdir, run=run_command, which=shutil.which):
+    """The hourly disk-health report, or None on a machine with nothing to say."""
+    disks = smart_disks(run, which)
+    named = {disk["name"].split("/")[-1] for disk in disks}
+    disks += [disk for disk in emmc_disks(reader=reader, lister=lister) if disk["name"] not in named]
+    report = {"disks": disks[:DISK_HEALTH_MAX], "raid": mdstat_arrays(reader("/proc/mdstat")), "pools": zfs_pools(run, which)}
+    return report if any(report.values()) else None
+
+
+def net_namespace(pid, readlink=os.readlink):
+    """The network namespace a process is in, or None."""
+    try:
+        return readlink("/proc/%d/ns/net" % pid)
+    except OSError:
+        return None
+
+
+def cgroup_net(cgroup_dir, reader=read_text, readlink=os.readlink):
+    """(bytes in, bytes out) of the network a container's processes are on,
+    from the first of them, or None: no process, or the host's own network
+    (network_mode: host), which the machine's chart already shows."""
+    for line in reader(os.path.join(cgroup_dir, "cgroup.procs"), 4096).split():
+        try:
+            pid = int(line)
+        except ValueError:
+            continue
+        mine, host = net_namespace(pid, readlink), net_namespace(1, readlink)
+        if not mine or mine == host:
+            return None
+        return net_counters(reader("/proc/%d/net/dev" % pid))
+    return None
+
+
 def resource_sample(at, cpu=None, reader=read_text, extra=None):
     """One row of the protocol for the minute containing `at`.
 
@@ -5316,9 +5683,15 @@ def resources_sites(config):
 class Resources:
     """Samples the machine every minute and posts every few minutes."""
 
-    def __init__(self, config, reader=read_text):
+    def __init__(self, config, reader=read_text, lister=None, run=None, which=None):
         self.config = config
         self.reader = reader
+        # Sensors, GPUs and pools are read from this machine only when its
+        # files are: a test's made-up /proc never meets the real /sys.
+        real = reader is read_text
+        self.lister = lister or (os.listdir if real else (lambda path: []))
+        self.run = run or run_command
+        self.which = which or (shutil.which if real else (lambda name: None))
         self.sites = resources_sites(config)
         # minute (ISO) -> row, so a minute sampled twice is kept once.
         self.rows = {}
@@ -5333,18 +5706,26 @@ class Resources:
         self.postures = {}
         self.machine = machine_key(reader)
         self.last_cpu = cpu_fields(reader("/proc/stat"))
-        self.last_disk = disk_counters(reader("/proc/diskstats"))
+        diskstats = reader("/proc/diskstats")
+        self.last_disk = disk_counters(diskstats)
+        self.last_disks = disk_counters_each(diskstats)
         self.last_net = net_counters(reader("/proc/net/dev"))
         self.last_limits = limits_counters(reader)
         self.last_at = time.time()
         self.next_sample = self.last_at + RESOURCES_SAMPLE_EVERY
         self.next_post = self.last_at + RESOURCES_POST_EVERY
+        # Disk health a couple of minutes after starting, then hourly; held
+        # until a report carries it.
+        self.next_health = self.last_at + 120
+        self.health = None
 
     def sample(self):
         """Takes one sample, covering the time since the last one."""
         now = time.time()
         cpu = cpu_fields(self.reader("/proc/stat"))
-        disk = disk_counters(self.reader("/proc/diskstats"))
+        diskstats = self.reader("/proc/diskstats")
+        disk = disk_counters(diskstats)
+        disks = disk_counters_each(diskstats)
         net = net_counters(self.reader("/proc/net/dev"))
         counters = limits_counters(self.reader)
         seconds = now - self.last_at
@@ -5359,10 +5740,15 @@ class Resources:
         if self.last_net and net:
             extra["net_rx_mbs"] = rate_mbs(self.last_net[0], net[0], seconds)
             extra["net_tx_mbs"] = rate_mbs(self.last_net[1], net[1], seconds)
+        each = disk_rates(self.last_disks, disks, seconds)
+        if each:
+            extra["disk_io"] = each
         # The limits pass (resources.md, "Limits"): the machine's half of it.
         extra.update(limits_fields(self.last_limits, counters, self.reader))
+        extra.update(hardware_fields(self.reader, self.lister, self.run, self.which))
         row = resource_sample(self.last_at, percent, reader=self.reader, extra=extra)
         self.last_cpu, self.last_disk, self.last_net, self.last_at = cpu, disk, net, now
+        self.last_disks = disks
         self.last_limits = counters
         with self.lock:
             if not self.enabled:
@@ -5389,6 +5775,9 @@ class Resources:
             machine = getattr(self, "machine", None)
             if machine:
                 body["machine_id"] = machine
+            health = getattr(self, "health", None)
+            if health:
+                body["disk_health"] = health
             status, _, raw = request(site, "POST", "/events/resources", body=body)
             if status in (200, 202):
                 try:
@@ -5419,11 +5808,18 @@ class Resources:
             with self.lock:
                 for minute in [m for m in self.rows if m <= rows[-1]["minute"]]:
                     del self.rows[minute]
+            self.health = None
         return not keep
 
     def tick(self, now=None):
         """Called often; samples and posts when due. Cheap when neither is."""
         now = now or time.time()
+        if now >= getattr(self, "next_health", float("inf")):
+            self.next_health = now + DISK_HEALTH_EVERY
+            try:
+                self.health = disk_health(self.reader, self.lister, self.run, self.which)
+            except Exception as error:
+                log("disk health read failed:", error)
         if now >= self.next_sample:
             self.next_sample = now + RESOURCES_SAMPLE_EVERY
             try:
@@ -6518,7 +6914,11 @@ DETECT_UNITS = re.compile(
     r"haproxy|php[\d.]*-fpm|docker|pm2-[\w.-]+|supervisor|supervisord)\.service$")
 UNIT_UP = ("active", "reloading")
 # The fields attach_usage adds to a result.
-USAGE_KEYS = ("mem_mb", "mem_limit_mb", "cpu_pct", "oom_kills", "container_id")
+USAGE_KEYS = ("mem_mb", "mem_limit_mb", "cpu_pct", "oom_kills", "container_id", "net_rx_mbs", "net_tx_mbs")
+# A host or domain a ping or DNS check may name: letters, digits, dots,
+# hyphens and IPv6's colons, so nothing can reach a command line as an option.
+PROBE_HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$")
+PING_COUNT = 3
 UNIT_ENABLED = ("enabled", "enabled-runtime", "linked", "linked-runtime")
 # The order found services are reported in, by the kind in their key.
 FOUND_ORDER = {"unit": 0, "container": 1, "podman": 2, "podman-user": 3, "k8s": 4}
@@ -6550,6 +6950,16 @@ def service_list(entries):
             url = str(entry["http"])
             if re.match(r"^https?://[^\s]+$", url, re.I):
                 check = {"type": "http", "url": url, "expect_ok": entry.get("expect_ok") is True, "target": shown_url(url)}
+        elif "ping" in entry:
+            host = str(entry["ping"]).strip("[]")
+            if PROBE_HOST.match(host):
+                check = {"type": "ping", "host": host, "target": host}
+        elif "dns" in entry:
+            domain = str(entry["dns"]).rstrip(".")
+            server = str(entry.get("server") or "")
+            if PROBE_HOST.match(domain) and (not server or PROBE_HOST.match(server)):
+                check = {"type": "dns", "domain": domain, "server": server,
+                         "target": "%s @%s" % (domain, server) if server else domain}
         elif "unit" in entry:
             unit = str(entry["unit"])
             unit = unit if "." in unit else unit + ".service"
@@ -6560,7 +6970,7 @@ def service_list(entries):
             if proc and "/" not in proc and len(proc) <= 64:
                 check = {"type": "process", "process": proc, "target": proc}
         if not check:
-            log("services: %r needs one of tcp, http, unit or process, skipped" % (entry,))
+            log("services: %r needs one of tcp, http, ping, dns, unit or process, skipped" % (entry,))
             continue
         name = clean_service_name(entry.get("name") or check["target"])
         if not name or name.lower() in names:
@@ -6595,6 +7005,66 @@ def check_tcp(host, port, timeout=SERVICES_TIMEOUT):
     except OSError as error:
         return False, (error.strerror or str(error))[:SERVICES_DETAIL_CHARS], None
     return True, "", int((time.time() - started) * 1000)
+
+
+def check_ping(host, run=run_command):
+    """(ok, detail, ms, loss %) of PING_COUNT pings with the system's ping.
+    Up while any answer comes back; the loss says how many didn't."""
+    if not PROBE_HOST.match(host or ""):
+        return False, "Not a host name", None, None
+    result = run(["ping", "-q", "-c", str(PING_COUNT), "-W", "2", "--", host], SERVICES_TIMEOUT + 2 * PING_COUNT)
+    text = (result.stdout or "") + (result.stderr or "")
+    loss = re.search(r"([\d.]+)% packet loss", text)
+    rtt = re.search(r"= [\d.]+/([\d.]+)/", text)
+    loss_pct = round(float(loss.group(1)), 1) if loss else None
+    ms = int(round(float(rtt.group(1)))) if rtt else None
+    if loss_pct is None:
+        return False, (text.strip().splitlines() or ["ping couldn't run"])[-1][:SERVICES_DETAIL_CHARS], None, None
+    if loss_pct >= 100:
+        return False, "No answer to %d pings" % PING_COUNT, None, 100.0
+    return True, "", ms, loss_pct
+
+
+def dns_query(domain, server, timeout=SERVICES_TIMEOUT):
+    """Asks `server` (port 53, UDP) for `domain`'s A record. (ok, detail, ms)."""
+    labels = domain.split(".")
+    if any(not 0 < len(label) < 64 for label in labels):
+        return False, "Not a domain", None
+    ident = os.urandom(2)
+    packet = ident + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+    packet += b"".join(bytes([len(label)]) + label.encode("ascii", "ignore") for label in labels) + b"\x00\x00\x01\x00\x01"
+    family = socket.AF_INET6 if ":" in server else socket.AF_INET
+    started = time.time()
+    try:
+        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.sendto(packet, (server, 53))
+            answer = sock.recv(4096)
+    except socket.timeout:
+        return False, "Not answering (timed out)", None
+    except OSError as error:
+        return False, (error.strerror or str(error))[:SERVICES_DETAIL_CHARS], None
+    ms = int((time.time() - started) * 1000)
+    if len(answer) < 12 or answer[:2] != ident:
+        return False, "Answered something that isn't a DNS answer", ms
+    code = answer[3] & 0x0F
+    if code:
+        return False, {2: "Server failure", 3: "No such domain", 5: "Refused"}.get(code, "Answered with error %d" % code), ms
+    return True, "", ms
+
+
+def check_dns(domain, server=""):
+    """(ok, detail, ms, None) of looking `domain` up: through `server` when
+    one is named, else the machine's own resolver."""
+    if server:
+        ok, detail, ms = dns_query(domain, server)
+        return ok, detail, ms, None
+    started = time.time()
+    try:
+        socket.getaddrinfo(domain, None)
+    except socket.gaierror as error:
+        return False, (error.strerror or "Couldn't look it up")[:SERVICES_DETAIL_CHARS], None, None
+    return True, "", int((time.time() - started) * 1000), None
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -7076,6 +7546,12 @@ def usage_fields(before, after, elapsed, cores, mem_total_mb):
         out["cpu_pct"] = round(min(100.0, share), 1)
     if before and before["oom"] is not None and after["oom"] is not None and after["oom"] >= before["oom"]:
         out["oom_kills"] = after["oom"] - before["oom"]
+    # A container's own network, two readings apart like its CPU.
+    if before and before.get("net") and after.get("net") and 1 <= elapsed <= USAGE_MAX_PAIR_S:
+        rx = rate_mbs(before["net"][0], after["net"][0], elapsed)
+        tx = rate_mbs(before["net"][1], after["net"][1], elapsed)
+        if rx is not None and tx is not None:
+            out["net_rx_mbs"], out["net_tx_mbs"] = rx, tx
     return out
 
 
@@ -7199,6 +7675,14 @@ class Services:
                 ok, detail, ms = check_tcp(check["host"], check["port"])
             elif check["type"] == "http":
                 ok, detail, ms = check_http(check["url"], check["expect_ok"])
+            elif check["type"] in ("ping", "dns"):
+                ok, detail, ms, loss = check_ping(check["host"]) if check["type"] == "ping" else check_dns(check["domain"], check["server"])
+                result = {"name": check["name"], "type": check["type"], "target": check["target"][:200],
+                          "ok": ok, "detail": detail, "ms": ms, "auto": False}
+                if loss is not None:
+                    result["loss_pct"] = loss
+                results.append(result)
+                continue
             elif check["type"] == "unit":
                 if not has_systemctl:
                     (ok, detail), ms = (False, "No systemd here"), None
@@ -7373,6 +7857,8 @@ class Services:
             if not dirs:
                 continue
             after = cgroup_reading(dirs, reader)
+            if result["type"] == "container":
+                after["net"] = cgroup_net(dirs[0] or dirs[1], reader)
             was = self.usage_last.get(key)
             result.update(usage_fields(was[1] if was else None, after, now - was[0] if was else 0, cores, mem_total))
             kept[key] = (now, after)
@@ -10352,6 +10838,10 @@ class Backups:
                 repo_bytes = None
         loc = s3_location(self.conf["repository"], self.conf["region"])
         plan = self.schedule()
+        # Kept, so a config that loses its "backups" section can still say where they are.
+        if self.state.get("repository") != shown_repository(self.conf["repository"]):
+            self.state["repository"] = shown_repository(self.conf["repository"])
+            self.save()
         body = {
             "v": PROTOCOL, "site_id": self.config["site_id"], "host": socket.gethostname()[:100], "client": "vps-agent/%s" % VERSION,
             "restic": self.restic_version(), "setup": problem[0] if problem else None, "setup_detail": problem[1] if problem else "",
@@ -10369,6 +10859,23 @@ class Backups:
         }
         for run in body["runs"]:
             run["items"] = [{k: v for k, v in item.items() if k != "id"} for item in run["items"]]
+        status, _, _ = request(self.config, "POST", "/events/backups", body=body)
+        if status not in (200, 202):
+            log("collector answered %s to the backups report" % status)
+        return status in (200, 202)
+
+    def report_removed(self):
+        """This server backed up before, and its config no longer has a
+        "backups" section (lost in an edit or a reinstall): said as a setup
+        problem, so the page says why instead of only "no report"."""
+        repo = self.state.get("repository")
+        body = {
+            "v": PROTOCOL, "site_id": self.config["site_id"], "host": socket.gethostname()[:100], "client": "vps-agent/%s" % VERSION,
+            "restic": None, "setup": "removed",
+            "setup_detail": "The \"backups\" section is gone from %s, so nothing is backed up. Put it back%s and restart the agent." % (
+                CONFIG_FILE, ' ({"repository": "%s"} was the one used)' % repo if repo else ""),
+            "last": self.state.get("last"), "check": self.state.get("check"),
+        }
         status, _, _ = request(self.config, "POST", "/events/backups", body=body)
         if status not in (200, 202):
             log("collector answered %s to the backups report" % status)
@@ -10855,7 +11362,20 @@ class Backups:
             log("backups round failed:", error)
 
     def start(self):
-        if not self.conf or (self.thread and self.thread.is_alive()):
+        if self.thread and self.thread.is_alive():
+            return
+        if not self.conf:
+            # Backed up here before: say hourly that the config lost them.
+            if self.state.get("last"):
+                def removed():
+                    while not stopping:
+                        self.report_removed()
+                        for _ in range(BACKUP_REPORT_EVERY):
+                            if stopping:
+                                break
+                            time.sleep(1)
+                self.thread = threading.Thread(target=removed, daemon=True)
+                self.thread.start()
             return
 
         def work():

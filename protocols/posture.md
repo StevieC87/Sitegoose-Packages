@@ -89,7 +89,8 @@ posture either, and the answer says `enabled: false`.
   (200 characters) shown as evidence ("3 files", "yes", "22, 3306").
 - `facts`: short strings the backend judges itself (the operating system's
   support dates, for instance). `os`, `os_name`, `os_version`, `kernel`,
-  `web_server`, `php_ini`, `webroot`, `agent`: 100 characters each. A
+  `cpu_model` (agent 0.13.0 on: `/proc/cpuinfo`'s `model name`, or `Model`
+  on ARM), `web_server`, `php_ini`, `webroot`, `agent`: 100 characters each. A
   package's `agent` is its runtime and version: `python/3.12.3`,
   `ruby/3.3.6`, `java/21.0.5`, `dotnet/8.0.11`, `go/1.23.4`.
 - `accounts`: the site's own accounts with rights, **names only, never email

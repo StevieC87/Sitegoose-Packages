@@ -41,6 +41,24 @@ class Settings(unittest.TestCase):
         self.assertIsNone(agent.backup_config(config()))
         self.assertIsNone(agent.backup_config(dict(config(), backups=None)))
 
+    def test_a_config_that_lost_its_backups_says_so(self):
+        cfg = dict(config(), backups=None)
+        with open(os.path.join(cfg["state_dir"], agent.BACKUP_STATE), "w") as f:
+            json.dump({"last": {"state": "ok"}, "repository": "/var/backups/site"}, f)
+        sent = []
+        with mock.patch.object(agent, "request", side_effect=lambda c, m, p, body=None: sent.append((p, body)) or (202, {}, b"")):
+            self.assertTrue(agent.Backups(cfg).report_removed())
+        path, body = sent[0]
+        self.assertEqual((path, body["setup"], body["last"]), ("/events/backups", "removed", {"state": "ok"}))
+        self.assertIn('{"repository": "/var/backups/site"}', body["setup_detail"])
+        self.assertNotIn("settings", body)
+
+    def test_never_backed_up_here_stays_quiet(self):
+        job = agent.Backups(dict(config(), backups=None))
+        with mock.patch.object(agent.threading, "Thread") as thread:
+            job.start()
+        thread.assert_not_called()
+
     def test_defaults_and_folders_from_the_site(self):
         conf = agent.backup_config(config(repository="s3:https://nbg1.your-objectstorage.com/b/srv", at="25:00",
                                           env={"AWS_ACCESS_KEY_ID": "k", "PATH": "/evil"}))

@@ -578,6 +578,21 @@ can still serve them.
   table is. A kernel without one of these files sends nothing for it. The
   container caps and the process's own figures come from the language
   packages, which run inside the app.
+- **Sensors, GPUs, ZFS and each disk** (`resources.md`, "Hardware"), from
+  0.13.0: every temperature and fan the kernel's hwmon chips publish (what
+  `sensors` prints), each Nvidia GPU's use, memory, power and temperature from
+  `nvidia-smi` when it is installed, each AMD GPU's from its driver's own
+  files, the ZFS ARC from `/proc/spl/kstat/zfs/arcstats`, and reads and writes
+  per disk from `/proc/diskstats`. Intel's driver publishes no use figure, so
+  an Intel GPU sends nothing. A VPS usually has no sensors at all; then none
+  of these is sent and the dashboard leaves those charts out.
+- **Disk health**, once an hour (`resources.md`, "Disk health"), from 0.13.0:
+  each disk's S.M.A.R.T. verdict, temperature, hours, wear and bad sectors
+  from `smartctl` when it is installed (`apt install smartmontools`; asked
+  with `-n standby`, so a sleeping disk is never spun up), eMMC wear from the
+  card's own estimate, every software RAID array in `/proc/mdstat` and every
+  ZFS pool's health and last scrub from `zpool`. A failing disk, or a RAID
+  array or pool that is degraded, is an alert.
 - It samples on its own thread, so a sample never waits behind the hourly file
   check.
 - `analytics-agent resources` takes a sample now, prints it and reports it.
@@ -710,7 +725,9 @@ Anything else, list it in `/etc/analytics-agent.json`:
   {"name": "redis",  "tcp": "127.0.0.1:6379"},
   {"name": "api",    "http": "http://127.0.0.1:3000/health", "expect_ok": true},
   {"name": "worker", "unit": "worker.service"},
-  {"name": "queue",  "process": "celery"}
+  {"name": "queue",  "process": "celery"},
+  {"name": "gateway", "ping": "10.0.0.1"},
+  {"name": "dns",    "dns": "example.com", "server": "1.1.1.1"}
 ]
 ```
 
@@ -720,6 +737,15 @@ Anything else, list it in `/etc/analytics-agent.json`:
   `/health` that checks its own database says.
 - `unit`: the systemd unit is active (`.service` is added when left out).
 - `process`: a process of that name runs (its name or its program's file name).
+- `ping` (0.13.0): three pings with the system's `ping` answer; the average
+  time and the share lost are charted. Up while any answer comes back.
+- `dns` (0.13.0): the domain's A record is looked up, through `server` when
+  one is named, else the machine's own resolver.
+
+The time each `tcp`, `http`, `ping` and `dns` check took is kept, minute by
+minute, for its chart on Server speed. Each container also carries its own
+network traffic in and out (0.13.0), read from its own network namespace; one
+on the host's network (`network_mode: host`) has none of its own and sends none.
 - `"services_detect": false` turns the finding off, leaving only your list.
 
 The list lives in this file, never in the dashboard, on purpose: an address
