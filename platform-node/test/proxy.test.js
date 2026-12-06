@@ -174,6 +174,17 @@ test("methods the tracker never uses are not forwarded", async () => withUpstrea
   assert.equal(seen.length, 0);
 }));
 
+test("the server's own shield calls are never forwarded for a visitor", async () => withUpstream(async ({ seen, port }) => {
+  const proxy = createProxy(fakeCore(`http://127.0.0.1:${port}`));
+  for (const path of ["api/shield/verify", "api/shield/login-failed", "api/SHIELD/Verify?x=1"]) {
+    const res = fakeRes();
+    await proxy.middleware(fakeReq(`/${proxy.prefix}/${path}`, { method: "POST" }), res, () => assert.fail("passed on"));
+    await res.ended;
+    assert.equal(res.statusCode, 404, path);
+  }
+  assert.equal(seen.length, 0);
+}));
+
 test("switched off, it does nothing at all", () => {
   const proxy = createProxy(fakeCore("http://127.0.0.1:1"), { enabled: false });
   let passed = 0;

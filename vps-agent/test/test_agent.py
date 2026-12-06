@@ -1053,7 +1053,9 @@ class AppsGit(unittest.TestCase):
 
     def fake(self, args, env=None, cwd=None, timeout=None):
         self.calls.append((list(args), env))
-        git = args[args.index("git") + 3:] if "git" in args else args
+        git = args[args.index("git") + 1:] if "git" in args else args
+        if git[:1] == ["-C"]:
+            git = git[2:]
         for key, answer in self.answers.items():
             if " ".join(git).startswith(key):
                 return answer
@@ -1068,7 +1070,8 @@ class AppsGit(unittest.TestCase):
             "config --get remote.origin.url": (0, "https://x-access-token:ghp_SECRET@github.com/acme/shop.git\n"),
             "log -1": (0, "Fix checkout\x001762160000\n"),
             "ls-remote --get-url origin": (0, "https://x-access-token:ghp_SECRET@github.com/acme/shop.git\n"),
-            "ls-remote origin refs/heads/main": (0, "%s\trefs/heads/main\n" % remote) if remote else (128, ""),
+            # Dialled by its checked address, whichever it is.
+            "ls-remote -- ": (0, "%s\trefs/heads/main\n" % remote) if remote else (128, ""),
             "cat-file -e": (0, "") if local else (128, ""),
             "merge-base --is-ancestor %s %s" % (self.HEAD, self.REMOTE): (0 if ancestor else 1, ""),
             "merge-base --is-ancestor %s %s" % (self.REMOTE, self.HEAD): (0 if ahead else 1, ""),
@@ -1138,7 +1141,7 @@ class AppsGit(unittest.TestCase):
         old = self.HEAD
         agent.git_app(self.folder, checks, 1000)
         self.answers["rev-parse HEAD"] = (0, self.REMOTE + "\n")
-        self.answers["ls-remote origin refs/heads/main"] = (0, "%s\trefs/heads/main\n" % self.REMOTE)
+        self.answers["ls-remote -- "] = (0, "%s\trefs/heads/main\n" % self.REMOTE)
         app = agent.git_app(self.folder, checks, 1060)
         self.assertEqual(app["state"], "current")
         self.assertEqual(len(self.asked()), 2)
@@ -1151,7 +1154,11 @@ class AppsGit(unittest.TestCase):
         self.assertTrue(self.calls)
         for args, env in self.calls:
             git = args[args.index("git"):]
-            self.assertEqual(git[1:3], ["-C", self.folder])
+            if git[1] == "ls-remote" and "--get-url" not in git:
+                # The remote is dialled from outside the repository.
+                git = git[:1] + ["-C", "/"] + git[1:]
+            else:
+                self.assertEqual(git[1:3], ["-C", self.folder])
             self.assertIn(git[3], agent.GIT_READS, args)
             for word in ("fetch", "pull", "push", "checkout", "reset", "gc", "clone", "merge", "remote"):
                 self.assertNotIn(word, git[3:4], args)
@@ -1221,7 +1228,12 @@ class AppsGit(unittest.TestCase):
             self.assertEqual(settings["http.sslVerify"], "true")
             self.assertEqual(env["GIT_PROTOCOL_FROM_USER"], "0")
             self.assertEqual(env["GIT_ASKPASS"], "/bin/true")
-            if "ls-remote" in args:
+            if "ls-remote" in args and "--get-url" not in args:
+                # Dialled with no config file at all: the repository's own
+                # settings (proxy, transport, per-address) take no part.
+                self.assertNotIn("-C", args)
+                self.assertEqual((env["GIT_CONFIG_NOSYSTEM"], env["GIT_CONFIG_GLOBAL"]), ("1", "/dev/null"))
+            elif "ls-remote" in args:
                 self.assertEqual(settings["remote.origin.proxy"], "")
 
 
@@ -1434,7 +1446,7 @@ class AppsReporting(unittest.TestCase):
         path, body = self.sent[0]
         self.assertEqual(path, "/events/apps")
         self.assertEqual((body["v"], body["client"]), (1, "vps-agent/" + agent.VERSION))
-        self.assertEqual(agent.VERSION, "0.13.0")
+        self.assertEqual(agent.VERSION, "0.13.1")
         for minutes in (1, 5, 10, 30):
             job.tick(t + minutes * 60)
         self.assertEqual(len(self.sent), 1, "nothing changed")

@@ -80,9 +80,9 @@ Describe 'talking to the collector' {
         $c.Headers['X-Firewall-Layers'] | Should -Be 'windows-firewall iis-check'
         $c.Headers['If-None-Match'] | Should -Be '"abc"'
         $c.Headers['X-Server-Name'] | Should -Not -BeNullOrEmpty
-        $c.Ua | Should -Be 'analytics-platform-agent-windows/0.3.1 (windows; no-rate)'
+        $c.Ua | Should -Be 'analytics-platform-agent-windows/0.3.2 (windows; no-rate)'
         $a.Running['logs'] = $true
-        Get-AgentUserAgent $a | Should -Be 'analytics-platform-agent-windows/0.3.1 (windows)'
+        Get-AgentUserAgent $a | Should -Be 'analytics-platform-agent-windows/0.3.2 (windows)'
         $a.Rules.v | Should -Be 1
     }
     It 'takes new rules with their ETag, and keeps the old on an unknown version, bad JSON or an error' {

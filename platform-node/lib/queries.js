@@ -820,7 +820,11 @@ const keyOf = (kind, entry) => KINDS[kind].fields.map((field) => entry[field]).j
 function normalAddress(url) {
   try {
     const parsed = new URL(url);
-    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+    // Trailing slashes cut by hand: /\/+$/ backtracks on a long run of them.
+    let path = parsed.pathname;
+    let end = path.length;
+    while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+    return `${parsed.origin}${path.slice(0, end)}`;
   } catch {
     return "";
   }

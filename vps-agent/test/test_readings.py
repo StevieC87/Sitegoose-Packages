@@ -79,7 +79,7 @@ class Fake:
 def pg_answers(calls, total, tables_seq=5):
     info = {"version": "16.4", "version_num": 160004, "port": "5432", "max_connections": 100, "connections": 12,
             "running": 2, "waiting": 1, "longest_s": 3.25, "hit": 900 + calls * 10, "read": 100,
-            "databases": ["shop"], "statements": True, "sees_all": True}
+            "databases": ["shop"], "statements": "public", "sees_all": True}
     statements = [{"key": "1:42", "database": "shop", "statement": "SELECT * FROM orders WHERE id = $1 AND note = 'x'",
                    "calls": calls, "total_ms": total, "rows": calls, "blocks": calls * 2}]
     tables = [{"table": "public.orders", "seq_scan": tables_seq, "seq_tup_read": tables_seq * 1000, "idx_scan": 7, "n_live_tup": 1000}]
@@ -564,3 +564,21 @@ class Posting(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScanFixesPostgres(unittest.TestCase):
+    """Findings F2 and F30 of the 2026-12-06 scan."""
+
+    def test_names_resolve_in_pg_catalog_and_odd_database_names_are_skipped(self):
+        answers = pg_answers(1, 1.0)
+        info = json.loads(answers[0][1])
+        info["databases"] = ["shop", "host=evil.example dbname=x", "-x"]
+        fake = Fake([(answers[0][0], json.dumps(info))] + answers[1:])
+        reader = agent.DatabaseReader("postgresql", "local", "/tmp")
+        with mock.patch.object(agent, "_command", fake):
+            reader.read(NOW)
+        for args, env in fake.calls:
+            self.assertEqual(env["PGOPTIONS"], "-c search_path=pg_catalog,pg_temp")
+        joined = [" ".join(args) for args, _ in fake.calls]
+        self.assertTrue(any('"public".pg_stat_statements' in j for j in joined))
+        self.assertFalse(any("evil.example" in j or " -d -x " in j for j in joined))

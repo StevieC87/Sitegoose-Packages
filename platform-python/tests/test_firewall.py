@@ -144,3 +144,35 @@ class WsgiTarget(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScanFixes(unittest.TestCase):
+    """Findings F4, F17, F35 and F37 of the 2026-12-06 scan."""
+
+    def wall(self, **extra):
+        wall = Firewall(FakeCore())
+        wall.rules = wall._compile(dict({"v": 1, "enabled": True, "mode": "block", "ban": {"seconds": 600}}, **extra))
+        return wall
+
+    def test_a_watched_rule_does_not_skip_the_rate_limit(self):
+        wall = self.wall(rate={"limit": 2, "window": 60},
+                         requests={"rules": [{"id": "watch", "action": "monitor", "path": {"exact": ["/login"]}}]})
+        rules = [wall.check("203.0.113.9", "POST", "/login")["rule"] for _ in range(3)]
+        self.assertEqual(rules, ["request:watch", "request:watch", "rate"])
+
+    def test_a_later_blocking_rule_still_blocks(self):
+        wall = self.wall(requests={"rules": [{"id": "watch", "action": "monitor", "path": {"prefix": ["/admin"]}},
+                                             {"id": "block", "action": "block", "path": {"exact": ["/admin/x"]}}]})
+        self.assertEqual(wall.check("203.0.113.9", "GET", "/admin/x")["action"], "block")
+
+    def test_the_routed_path_is_matched_too(self):
+        wall = self.wall(requests={"rules": [{"id": "admin", "action": "block", "path": {"exact": ["/admin"]}}]})
+        self.assertEqual(wall.check("203.0.113.9", "GET", "/mount/admin", routed="/admin")["rule"], "request:admin")
+
+    def test_cross_site_failed_logins_ban_nobody(self):
+        wall = self.wall(login={"limit": 1, "window": 3600, "ban": 3600})
+        wall.login_failed("203.0.113.9", "cross-site")
+        self.assertEqual(wall.bans, {})
+        self.assertEqual([row["action"] for row in wall.queue.values()], ["refused"])
+        wall.login_failed("203.0.113.9", "same-origin")
+        self.assertNotEqual(wall.bans, {})

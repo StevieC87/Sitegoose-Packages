@@ -37,8 +37,12 @@ Behind a proxy or load balancer, the visitor's address is usually Spring
 Boot's business already: with `server.forward-headers-strategy=native`, or on
 a cloud platform where Spring Boot turns it on by itself (Kubernetes, Cloud
 Foundry, Heroku, Azure App Service), the starter uses the address the server
-works out and **ignores `analytics.trust-proxy`** (with a warning), because
-what's left in `X-Forwarded-For` then is whatever the visitor wrote. With
+works out. On Tomcat that address is used and `analytics.trust-proxy` is never
+read (the valve marks each request it rewrote), because what's left in
+`X-Forwarded-For` then is whatever the visitor wrote. Jetty and Undertow take
+the leftmost entry, which the visitor writes, and mark nothing: there set
+`analytics.trust-proxy` to the number of proxies, and the address is counted
+from the right. With
 `framework`, Spring's `ForwardedHeaderFilter` believes the leftmost
 `X-Forwarded-For` or `Forwarded` entry, which is the visitor's own writing, so
 the filter reads the request from under it and counts from the right instead:
@@ -327,7 +331,9 @@ Tomcat's `RemoteIpValve` or `RemoteIpFilter`, Jetty's
 so `trustProxy` would believe a forged address (and let anyone get someone
 else banned). The filter notices Tomcat's valve and filter (they mark the
 request) and the Spring Boot starter its own settings, and use the
-container's address then; it can't tell for Jetty, Undertow or WildFly.
+container's address then; it can't tell for Jetty, Undertow or WildFly, which
+believe the leftmost entry: there set `trustProxy` to the number of proxies
+instead of turning their forwarding on.
 Spring's `ForwardedHeaderFilter` is the exception: the filter reads the
 request from under it, so there `trustProxy` applies as usual.
 

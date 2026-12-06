@@ -157,7 +157,7 @@ import zipfile
 import zlib
 from datetime import datetime, timezone
 
-VERSION = "0.13.0"
+VERSION = "0.13.1"
 CONFIG_FILE = os.environ.get("ANALYTICS_AGENT_CONFIG", "/etc/analytics-agent.json")
 DEFAULTS = {
     "site_id": "",
@@ -8547,7 +8547,10 @@ class DatabaseReader:
         database (postgres locally); a name: exactly that one."""
         sql = "/* %s */ %s" % (AGENT_MARK, sql)
         base = ["psql", "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1"]
-        env = dict(os.environ, PGAPPNAME=AGENT_MARK, PGCONNECT_TIMEOUT="5")
+        # Names resolve in pg_catalog only, never in a schema of the database
+        # being read: its owner could otherwise put a function or operator of
+        # their own where the readings' SQL would run it, as postgres.
+        env = dict(os.environ, PGAPPNAME=AGENT_MARK, PGCONNECT_TIMEOUT="5", PGOPTIONS="-c search_path=pg_catalog,pg_temp")
         if self.target == "local":
             # As the postgres account, by peer authentication, as its own tools are run.
             args = (["runuser", "-u", "postgres", "--"] if os.geteuid() == 0 else []) + base + ["-d", database or "postgres", "-c", sql]
@@ -8636,7 +8639,8 @@ class DatabaseReader:
                           AND application_name NOT IN ('pg_dump', 'pg_dumpall')),
           'hit', (SELECT sum(blks_hit) FROM pg_stat_database), 'read', (SELECT sum(blks_read) FROM pg_stat_database),
           'databases', (SELECT json_agg(datname) FROM pg_database WHERE datallowconn AND NOT datistemplate),
-          'statements', EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements'),
+          'statements', (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+                         WHERE e.extname = 'pg_stat_statements'),
           -- Without these, other users' sessions show no state: their work can't be counted.
           'sees_all', (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) OR pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER'))""")
         if not isinstance(info, dict):
@@ -8654,13 +8658,15 @@ class DatabaseReader:
                              "running": _whole(info.get("running")) if sees else None, "waiting": _whole(info.get("waiting")) if sees else None,
                              "longest_s": _number(info.get("longest_s")) if sees else None, "cache_hit_pct": cache}
         statements = []
-        if info.get("statements"):
+        if isinstance(info.get("statements"), str) and info["statements"]:
             rows = self._pg_command("""SELECT COALESCE(json_agg(t), '[]') FROM (SELECT s.dbid::text || ':' || s.userid::text || ':' || s.queryid::text AS key, d.datname AS database,
                 s.query AS statement, s.calls, s.%s AS total_ms, s.rows, s.shared_blks_hit + s.shared_blks_read AS blocks
-              FROM pg_stat_statements s LEFT JOIN pg_database d ON d.oid = s.dbid
+              FROM %s.pg_stat_statements s LEFT JOIN pg_database d ON d.oid = s.dbid
               WHERE s.queryid IS NOT NULL AND s.query NOT LIKE '%%%s%%' ORDER BY total_ms DESC LIMIT %d) t""" % (
                 # total_time before PostgreSQL 13.
-                "total_exec_time" if (_whole(info.get("version_num")) or 0) >= 130000 else "total_time", AGENT_MARK, DB_READ_LIMIT))
+                "total_exec_time" if (_whole(info.get("version_num")) or 0) >= 130000 else "total_time",
+                # The extension's own schema, quoted: never found by the search path.
+                '"%s"' % str(info["statements"]).replace('"', '""'), AGENT_MARK, DB_READ_LIMIT))
             current = {}
             if rows is None:
                 # Listed but unreadable (not in shared_preload_libraries, or no access).
@@ -8684,7 +8690,8 @@ class DatabaseReader:
             reading["notes"].append("no_pg_stat_statements")
         # Tables, in every database (pg_stat_user_tables is per database).
         tables, now = [], {}
-        for database in (info.get("databases") or [])[:READINGS_MAX]:
+        # Only plain names: psql would read one holding "=" as connection settings.
+        for database in [d for d in (info.get("databases") or []) if isinstance(d, str) and DB_NAME.match(d)][:READINGS_MAX]:
             rows = self._pg_command("""SELECT COALESCE(json_agg(t), '[]') FROM (SELECT schemaname || '.' || relname AS table, seq_scan, seq_tup_read,
                 idx_scan, n_live_tup FROM pg_stat_user_tables WHERE seq_scan > 0 ORDER BY seq_tup_read DESC LIMIT 200) t""", database)
             if rows is None:
@@ -9253,10 +9260,12 @@ def folder_owner(path):
     return owner.pw_name, owner.pw_dir or "/"
 
 
-def git(folder, owner, *args, config=()):
+def git(folder, owner, *args, config=(), outside=False):
     """(exit code, stdout) of one read-only git command run as `owner`, or
     (None, "") when it failed to run, timed out or isn't a read. `config`:
-    (key, value) settings for this command on top of GIT_CONFIG."""
+    (key, value) settings for this command on top of GIT_CONFIG. outside:
+    run from "/" with no config file at all, the repository's, the user's
+    or the system's: only the agent's own settings apply."""
     if not args or args[0] not in GIT_READS or (args[0] == "config" and args[1:2] != ("--get",)):
         return None, ""
     name, home = owner
@@ -9267,6 +9276,9 @@ def git(folder, owner, *args, config=()):
     for i, (key, value) in enumerate(settings):
         env["GIT_CONFIG_KEY_%d" % i], env["GIT_CONFIG_VALUE_%d" % i] = key, value
     command = ["git", "-C", folder] + list(args)
+    if outside:
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+        command, folder = ["git"] + list(args), "/"
     if os.geteuid() == 0 and name != "root":
         command = ["runuser", "-u", name, "--"] + command
     return _command(command, env=env, cwd=folder)
@@ -9384,7 +9396,10 @@ def remote_head(folder, owner, remote, branch):
     url = git_out(folder, owner, "ls-remote", "--get-url", remote, config=config)
     if not remote_reachable(url):
         return None
-    code, out = git(folder, owner, "ls-remote", remote, "refs/heads/" + branch, config=config)
+    # The checked address is dialled from outside the repository: its config
+    # (written by whoever can write in the folder) takes no part in the call,
+    # so no transport, proxy or per-address setting of its own applies.
+    code, out = git(folder, owner, "ls-remote", "--", url, "refs/heads/" + branch, outside=True)
     if code != 0:
         return None
     for line in out.splitlines():
@@ -9961,7 +9976,8 @@ SCHEDULES = ("nightly", "weekly", "off")
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # time.struct_time.tm_wday order
 BACKUP_PRUNE_EVERY = 6.5 * 24 * 3600  # prune and check once a week, whatever the schedule
 BACKUP_DISK_SPARE = 512 * 1024 * 1024
-DB_NAME = re.compile(r"^[A-Za-z0-9_$.-]{1,64}$")
+# Never a leading '-': the dump tools would read the name as one of their options.
+DB_NAME = re.compile(r"^[A-Za-z0-9_$.][A-Za-z0-9_$.-]{0,63}$")
 MYSQL_SYSTEM = {"information_schema", "performance_schema", "sys", "mysql"}
 # Folders a restore never swaps whole: putting back /etc or /var by renaming
 # would take the system down with it. `restore --into` gets them out instead.
@@ -10063,9 +10079,24 @@ def restic_version_of(text):
 
 
 def shown_repository(repository):
-    """The repository's address without a user's password (sftp:, rest: can carry one)."""
-    text = re.sub(r"//[^/@\s]*:[^/@\s]*@", "//", repository)
-    return re.sub(r"^(sftp:)[^@:/]*:[^@]*@", r"\1", text)[:200]
+    """The repository's address without its user name or password (sftp:,
+    rest: and the like can carry them). Parsed, not matched: a password may
+    hold an "@" or a ":", so everything up to the last "@" before the path goes."""
+    text = repository
+    start = text.find("//")
+    if start >= 0:
+        rest = text[start + 2:]
+        end = min([i for i in (rest.find("/"), rest.find("?"), rest.find("#")) if i >= 0] or [len(rest)])
+        at = rest.rfind("@", 0, end)
+        if at >= 0:
+            text = text[:start + 2] + rest[at + 1:]
+    elif text.startswith("sftp:"):
+        rest = text[5:]
+        end = rest.find("/")
+        at = rest.rfind("@", 0, end if end >= 0 else len(rest))
+        if at >= 0:
+            text = "sftp:" + rest[at + 1:]
+    return text[:200]
 
 
 def s3_location(repository, region=None):

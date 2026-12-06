@@ -1,5 +1,5 @@
 {
-  "note": "Canonical cases for the request-rule matcher (firewall.md, 'Request rules'). Every client runs these so the four matchers decide alike: sdk/platform-node (test/requestRules.test.js, used by the Next.js edge too), sdk/platform-php (test/RequestRulesTest.php) and sdk/platform-python (tests/test_request_rules.py). `expect` is the id of the first rule that matches, or null. One rule is deliberately unsafe ((a+)+): every client must refuse the pattern rather than match it, or a single request hangs the site. `patterns` lists regexes every client's safePattern must refuse and must allow, the same lists the backend and collector check before a rule is stored or handed out. Requests marked routed match only the path as a router reads it (firewall.md, 'Matching': ;params dropped, decoded once, . and .. resolved), never the raw text. Some targets carry over 2,000 characters of filler: exact, prefix, suffix and contains run over the whole part, a regex in windows of 2,000 every 1,000, and the routed path is resolved from the whole path (firewall.md, 'Request rules'). A `#` ends the path and the query, as every router reads it. `targets` is the request line's target and the origin form every client matches it as (firewall.md, 'Matching'): each client runs them through the function that turns a request line's target into the path and query it checks.",
+  "note": "Canonical cases for the request-rule matcher (firewall.md, 'Request rules'). Every client runs these so the four matchers decide alike: sdk/platform-node (test/requestRules.test.js, used by the Next.js edge too), sdk/platform-php (test/RequestRulesTest.php) and sdk/platform-python (tests/test_request_rules.py). `expect` is the id of the first rule that matches, or null. One rule is deliberately unsafe ((a+)+): every client must refuse the pattern rather than match it, or a single request hangs the site. `patterns` lists regexes every client's safePattern must refuse and must allow, the same lists the backend and collector check before a rule is stored or handed out. Requests marked routed match only the path as a router reads it (firewall.md, 'Matching': ;params dropped, decoded once, . and .. resolved), never the raw text. Some targets carry over 2,000 characters of filler: exact, prefix, suffix and contains run over the whole part, a regex in windows of 2,000 every 1,000, and the routed path is resolved from the whole path (firewall.md, 'Request rules'). A `#` ends the path and the query, as most routers read it; Go's net/http keeps it, so the Go client also matches the path and query as net/http splits them, and a case's `expect_net_http`, when set, is what Go expects instead of `expect`. Several Python servers (h11-style ones) hand what follows a `#` to the app as well, so the Python client matches both forms too: `expect_python`, when set, is what it expects. `targets` is the request line's target and the origin form every client matches it as (firewall.md, 'Matching'): each client runs them through the function that turns a request line's target into the path and query it checks.",
   "rules": [
     {
       "id": "traversal",
@@ -419,11 +419,14 @@
       "expect": "wp.install"
     },
     {
-      "why": "a # ends the query too: what follows it never reaches the app",
+      "why": "a # ends the query too: what follows it never reaches the app (but Go's net/http keeps it in the query, so the Go client matches it: expect_net_http; Kestrel keeps it too, so the .NET client matches the whole target as well: expect_dotnet)",
       "method": "GET",
       "target": "/download?x=1#&file=wp-config.php",
       "ua": "Mozilla/5.0",
-      "expect": null
+      "expect": null,
+      "expect_net_http": "traversal.query",
+      "expect_python": "traversal.query",
+      "expect_dotnet": "traversal.query"
     }
   ],
   "patterns": {

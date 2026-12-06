@@ -120,6 +120,8 @@ const RESTING_HEADERS = { "retry-after": String(BREAKER_OPEN_MS / 1000) };
 
 // Which of ours a URL is: null when it isn't under the prefix, kind "" when
 // it is but names nothing (a 404), else "js" or "api" with the rest.
+const SERVER_ONLY = /^shield\/(?:verify|login-failed)(?:[/?]|$)/i;
+
 function split(prefix, url) {
   if (!url.startsWith(`/${prefix}/`)) return null;
   const [path, search = ""] = url.split("?");
@@ -225,6 +227,12 @@ function createProxy(core, options = {}) {
 
   async function serveCollector(rest, req, res, search) {
     const method = String(req.method || "GET").toUpperCase();
+    // The server's own shield calls are never a visitor's to make: through
+    // here they would carry this site's proxy key.
+    if (SERVER_ONLY.test(rest)) {
+      res.writeHead(404, { "content-type": "text/plain" }).end("Not found");
+      return;
+    }
     if (method === "OPTIONS") {
       // Same origin as the page, so a preflight shouldn't happen; answer it
       // cheaply rather than passing it on.

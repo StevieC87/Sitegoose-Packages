@@ -1,9 +1,13 @@
 #!/bin/sh
 # Installs the analytics server agent: the firewall for any Linux server.
 #
-#   curl -fsSL COLLECTOR/downloads/agent/install.sh -o /tmp/agent-install.sh
-#   echo "SUM  /tmp/agent-install.sh" | sha256sum -c - &&
-#   sudo ANALYTICS_ENDPOINT=COLLECTOR ANALYTICS_SITE_ID=SITE sh /tmp/agent-install.sh
+#   D=$(mktemp -d) &&
+#   curl -fsSL COLLECTOR/downloads/agent/install.sh -o "$D/install.sh" &&
+#   echo "SUM  $D/install.sh" | sha256sum -c - &&
+#   sudo ANALYTICS_ENDPOINT=COLLECTOR ANALYTICS_SITE_ID=SITE sh "$D/install.sh"
+#
+# A folder of its own (mktemp -d), never a fixed /tmp name: another user could
+# swap the file between the check and the run.
 #
 # SUM, in the command the dashboard shows, is this script's own sum as built
 # (frontend/src/features/security/agentRelease.js), and this script carries the
@@ -114,13 +118,17 @@ curl -fsSL "$endpoint/downloads/agent/analytics-agent" -o "$tmp" || fail "downlo
 curl -fsSL "$endpoint/downloads/agent/analytics-agent.service" -o "$service" || fail "download failed"
 head -n 1 "$tmp" | grep -q python3 || fail "the download isn't the agent"
 # ANALYTICS_AGENT_SHA256 pins another agent (one you built or already trust),
-# whose service file needn't be this build's either.
+# and ANALYTICS_SERVICE_SHA256 its service file, which needn't be this build's
+# either. One without the other installs nothing: the unit runs as root too.
+if [ -n "${ANALYTICS_AGENT_SHA256:-}" ] && [ -z "${ANALYTICS_SERVICE_SHA256:-}" ]; then
+  fail "ANALYTICS_AGENT_SHA256 needs ANALYTICS_SERVICE_SHA256 (the service file's sum) beside it; nothing installed"
+fi
 agent_sum="${ANALYTICS_AGENT_SHA256:-$AGENT_SHA256}"
 if [ -z "$agent_sum" ]; then
   echo "analytics-agent: WARNING: this install script has no checksums in it (run from the source?), so the download isn't checked." >&2
 fi
 check_sum "$tmp" "$agent_sum" agent
-[ -n "${ANALYTICS_AGENT_SHA256:-}" ] || check_sum "$service" "$SERVICE_SHA256" "service file"
+check_sum "$service" "${ANALYTICS_SERVICE_SHA256:-$SERVICE_SHA256}" "service file"
 [ -z "$agent_sum" ] || echo "Checksums match."
 install -m 0755 "$tmp" /usr/local/bin/analytics-agent
 install -m 0644 "$service" /etc/systemd/system/analytics-agent.service

@@ -120,12 +120,11 @@ public class PlatformAutoConfiguration {
         String trust = text(env, "analytics.trust-proxy");
         String strategy = forwardStrategy(env);
         if (!trust.isEmpty() && "native".equals(strategy)) {
-            // The container (RemoteIpValve) has already taken the visitor's address
-            // from X-Forwarded-For and puts it in getRemoteAddr(): what is left in
-            // the header is the visitor's own writing, and believing it would let
-            // anyone pick their address.
-            Core_warn("analytics.trust-proxy is ignored: server.forward-headers-strategy is native, "
-                    + "so the server already gives the visitor's address");
+            // Tomcat's RemoteIpValve marks each request it rewrote, and the filter
+            // then uses getRemoteAddr() and never reads the header again. Jetty and
+            // Undertow take the leftmost X-Forwarded-For entry, which the visitor
+            // writes, and mark nothing: there trust-proxy counts from the right.
+            o.trustProxy(trust);
         } else if ("framework".equals(strategy)) {
             // Spring's ForwardedHeaderFilter believes the leftmost entry, which the
             // visitor writes. The filter reads from under it instead, so the

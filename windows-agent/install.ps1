@@ -56,6 +56,33 @@ function Test-Reparse([string]$Path) {
     return ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0
 }
 
+function Test-TrustedOwner([string]$Path) {
+    # Whether the folder and everything in it was made by SYSTEM, Administrators
+    # or TrustedInstaller. %ProgramData% lets every user create folders: one
+    # made by anyone else may hold a planted config or program, and its maker
+    # may keep a handle open to put their access back after a takeover.
+    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    try {
+        $items = @(Get-Item -LiteralPath $Path -Force) + @(Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction Stop)
+        foreach ($item in $items) {
+            $owner = (Get-Acl -LiteralPath $item.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
+            if ($trusted -notcontains $owner) { return $false }
+        }
+    } catch { return $false }
+    return $true
+}
+
+function New-ProtectedFolder([string]$Path) {
+    # Made with its ACL in one step: no moment when other users may add files.
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule ((New-Object Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    }
+    [void][IO.Directory]::CreateDirectory($Path, $acl)
+}
+
 function Set-PrivateAcl([string]$Path) {
     # Owned by Administrators, open to SYSTEM and Administrators only, nothing
     # inherited or left over. %ProgramData% lets every user create folders, so
@@ -165,7 +192,15 @@ if (-not (Test-Path -LiteralPath $ProgramDir)) { New-Item -ItemType Directory -P
 Move-Item -LiteralPath $tmp -Destination $AgentFile -Force
 Unblock-File -LiteralPath $AgentFile -ErrorAction SilentlyContinue
 
-if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir -Force | Out-Null }
+# A folder someone else made first is never adopted: it is moved aside, with
+# nothing carried over from it, and a new one made.
+if ((Test-Path -LiteralPath $DataDir) -and -not (Test-Reparse $DataDir) -and -not (Test-TrustedOwner $DataDir)) {
+    $aside = (Split-Path $DataDir -Leaf) + '.untrusted-' + (Get-Date -Format 'yyyyMMddHHmmss')
+    try { Rename-Item -LiteralPath $DataDir -NewName $aside -ErrorAction Stop }
+    catch { Stop-Install "$DataDir was not made by an administrator and could not be moved aside: remove it, then run this again" }
+    Write-Warning "$DataDir was not made by an administrator, so nothing in it was used: it is now $aside. Check it, then delete it."
+}
+if (-not (Test-Path -LiteralPath $DataDir)) { New-ProtectedFolder $DataDir }
 Set-PrivateAcl $DataDir
 $icacls = Join-Path $env:windir 'System32\icacls.exe'
 # An earlier config keeps its own settings; the site, secret and endpoint are these.
@@ -177,13 +212,18 @@ if (Test-Path -LiteralPath $ConfigFile) {
     if ($old -isnot [System.Management.Automation.PSCustomObject]) { Stop-Install "$ConfigFile isn't valid JSON, so the config was left as it is: fix it, then run this again" }
     # The folders are always the defaults inside this one (the agent refuses others).
     foreach ($p in $old.PSObject.Properties) { if (@('state_dir', 'page_dir') -notcontains $p.Name) { $config[$p.Name] = $p.Value } }
+    $kept = @($config.Keys | Where-Object { @('site_id', 'secret', 'endpoint') -notcontains $_ })
+    if ($kept.Count -gt 0) { Write-Host ('Kept from the earlier config: ' + ($kept -join ', ')) }
     # The config as it was, kept beside it until the next install.
     Copy-Item -LiteralPath $ConfigFile -Destination ($ConfigFile + '.before-install') -Force
 }
 $config['site_id'] = $SiteId.ToLowerInvariant()
 $config['secret'] = $secret
 $config['endpoint'] = $Endpoint
-[IO.File]::WriteAllText($ConfigFile, (ConvertTo-Json -InputObject $config -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+# A new file, renamed over the old: the secret is never written into a file
+# this script didn't make.
+[IO.File]::WriteAllText($ConfigFile + '.new', (ConvertTo-Json -InputObject $config -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+Move-Item -LiteralPath ($ConfigFile + '.new') -Destination $ConfigFile -Force
 & $icacls $ConfigFile '/setowner' '*S-1-5-32-544' | Out-Null
 if ($LASTEXITCODE -ne 0) { Stop-Install "could not make Administrators the owner of $ConfigFile" }
 

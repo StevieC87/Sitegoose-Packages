@@ -75,7 +75,8 @@ public class SharedCasesTests
         foreach (var c in Rules.GetProperty("requests").EnumerateArray())
         {
             var matched = RequestRules.Match(rules, c.GetProperty("method").GetString(), c.GetProperty("target").GetString(), c.GetProperty("ua").GetString());
-            var expect = c.GetProperty("expect").ValueKind == JsonValueKind.Null ? null : c.GetProperty("expect").GetString();
+            var expected = c.TryGetProperty("expect_dotnet", out var own) ? own : c.GetProperty("expect");
+            var expect = expected.ValueKind == JsonValueKind.Null ? null : expected.GetString();
             Assert.True(matched?.Id == expect, c.GetProperty("why").GetString() + ": got " + (matched?.Id ?? "null"));
         }
     }

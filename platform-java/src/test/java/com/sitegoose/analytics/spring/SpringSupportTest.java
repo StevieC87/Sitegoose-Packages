@@ -88,11 +88,13 @@ class SpringSupportTest {
     }
 
     @Test
-    void trustProxyIsIgnoredWhenTheServerReadsTheProxyHeadersItself() {
+    void trustProxyStaysForContainersThatBelieveTheLeftmostEntry() {
         assertEquals("203.0.113.5", ipFor(site(new HashMap<>())), "no strategy: trust-proxy as configured");
         Map<String, Object> nativeStrategy = new HashMap<>();
         nativeStrategy.put("server.forward-headers-strategy", "native");
-        assertEquals("198.51.100.7", ipFor(site(nativeStrategy)));
+        // Native: kept for Jetty and Undertow (finding F38 of the 2026-12-06 scan);
+        // on Tomcat the valve's mark makes the filter use getRemoteAddr() per request.
+        assertEquals("203.0.113.5", ipFor(site(nativeStrategy)));
         Map<String, Object> framework = new HashMap<>();
         framework.put("server.forward-headers-strategy", "FRAMEWORK");
         // The filter reads from under Spring's ForwardedHeaderFilter, so trust-proxy
@@ -105,7 +107,7 @@ class SpringSupportTest {
         kubernetes.put("spring.main.cloud-platform", "kubernetes");
         assertEquals("framework", PlatformAutoConfiguration.forwardStrategy(env(framework)).toLowerCase(java.util.Locale.ROOT));
         assertEquals("native", PlatformAutoConfiguration.forwardStrategy(env(kubernetes)));
-        assertEquals("198.51.100.7", ipFor(site(kubernetes)), "a cloud platform turns native on");
+        assertEquals("203.0.113.5", ipFor(site(kubernetes)), "a cloud platform turns native on");
         Map<String, Object> none = new HashMap<>(kubernetes);
         none.put("server.forward-headers-strategy", "none");
         assertEquals("203.0.113.5", ipFor(site(none)));

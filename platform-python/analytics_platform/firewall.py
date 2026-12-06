@@ -519,13 +519,19 @@ class Firewall:
                 make_room(self.bans)
                 self.bans[key] = until
 
-    def login_failed(self, ip):
+    def login_failed(self, ip, fetch_site=""):
         """A failed login on your site: counted here (past the site's limit the
         address is banned straight away) and reported, so it counts on the
-        Security page and gets banned on the other servers too."""
+        Security page and gets banned on the other servers too. fetch_site:
+        the request's Sec-Fetch-Site header."""
         key = ip_key(ip)
         rules = self.rules
         if key is None or (rules and rules["allow"].has(key)):
+            return
+        # Another site made the visitor's browser post this failed login: it
+        # is reported as refused, and nobody is banned for it, here or elsewhere.
+        if str(fetch_site or "").strip().lower() in ("cross-site", "same-site"):
+            self._report({"ip": str(ip), "rule": "login", "action": "refused", "method": "", "path": "", "user_agent": ""})
             return
         login = rules["login"] if rules else None
         if login:
@@ -565,7 +571,7 @@ class Firewall:
         self.flush()
         return FLUSH_EVERY
 
-    def check(self, ip, method="", path="", user_agent="", accept="", cookie="", now=None, fetch_site=""):
+    def check(self, ip, method="", path="", user_agent="", accept="", cookie="", now=None, fetch_site="", routed=None):
         """-> {"action": "allow" | "block" | "monitor", "rule": ..., "status": ...}.
         Allowed addresses skip every other rule. accept and cookie (the
         request's headers) are for the browser check: rule "challenge",
@@ -590,20 +596,25 @@ class Firewall:
             # Asking for a secret file: banned here in block mode; the report bans it on the other servers.
             if action == "block" and not foreign:
                 self._ban_here(str(ip), rules["probes"]["ban"])
-        matched = None
         limits = rules.get("limits")
         # Prepared once (decoded, routed) for the request rules and the page limits both.
-        prepared = (prepare(method, path, user_agent)
+        prepared = (prepare(method, path, user_agent, routed)
                     if not rule and (rules.get("requests") or (limits and limits["rules"])) else None)
+        # Matches only watched (a watch-only rule, or any rule in monitor mode)
+        # are reported, and never end the check: the page limits and the rate
+        # limit still apply, so watching the login page lets no flood through.
+        watching = []
         if not rule:
-            matched = match_request(rules.get("requests") or [], method, path, user_agent, prepared=prepared)
-            if matched:
-                rule = "request:" + matched["id"]
-                # A rule the dashboard only watches passes even in block mode;
-                # one that blocks also bans the address here, as a flood does.
-                action = "block" if action == "block" and matched["action"] == "block" else "monitor"
-                if action == "block" and matched["ban"] and not foreign:
-                    self._ban_here(str(ip), matched["ban"])
+            requests = rules.get("requests") or []
+            hits = [r for r in requests if match_request([r], method, path, user_agent, prepared=prepared)]
+            # A rule that blocks also bans the address here, as a flood does.
+            blocking = next((r for r in hits if r["action"] == "block"), None) if action == "block" else None
+            if blocking:
+                rule = "request:" + blocking["id"]
+                if blocking["ban"] and not foreign:
+                    self._ban_here(str(ip), blocking["ban"])
+            elif hits:
+                watching.append("request:" + hits[0]["id"])
         # A static file isn't counted toward the page limits or the rate,
         # only compared with the counts so far: an address already over them
         # is turned away for its files too. It counts after the response when
@@ -613,7 +624,6 @@ class Firewall:
         late_rate = late_limits = False
         # Step 6, page limits. Never a ban: a shopper who refreshes checkout
         # too often is a customer, and the cap lifts when the window ends.
-        watched = ""
         if not rule and limits and not rules["goodbots"].has(key) and not limits["exempt"].has(key):
             late_limits = static
             over = self._over_limits(str(ip), limits["rules"], method, path, prepared, peek=static)
@@ -623,7 +633,7 @@ class Firewall:
             elif over:
                 # Only watched: the check goes on to the rate limit, so
                 # watching the login page doesn't let a flood through it.
-                watched = "limit:" + over[0]["id"]
+                watching.append("limit:" + over[0]["id"])
         if not rule and rules["rate"] and not rules["goodbots"].has(key):
             late_rate = static
         if (not rule and rules["rate"] and not rules["goodbots"].has(key)
@@ -641,13 +651,13 @@ class Firewall:
                     "method": str(method)[:10], "path": re.split(r"[?#]", str(path), 1)[0][:300],
                     "user_agent": str(user_agent)[:300]}
 
-        # A watched page limit is reported whatever comes after it: the rate
-        # limit or the browser check deciding doesn't hide it.
-        if watched:
+        # A watched rule or page limit is reported whatever comes after it:
+        # the rate limit or the browser check deciding doesn't hide it.
+        for name in watching:
             if rule:
-                self._report(event(watched, "monitor"))
+                self._report(event(name, "monitor"))
             else:
-                rule, action = watched, "monitor"
+                rule, action = name, "monitor"
         # Not a mode matter: the collector only sends `challenge` when the site
         # is to be checked, and a match only watched (monitor) gets it too
         # (firewall.md, step 8).

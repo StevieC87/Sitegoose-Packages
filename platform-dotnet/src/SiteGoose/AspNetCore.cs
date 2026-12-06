@@ -232,7 +232,7 @@ internal sealed class PlatformMiddleware
         LateHit? late = null;
         if (!Skipped(context))
         {
-            var blocked = platform.Blocked(remote, header, method, Target(context), out late);
+            var blocked = platform.Blocked(remote, header, method, Target(context), context.Request.PathBase.Add(context.Request.Path).Value, out late);
             if (blocked != null)
             {
                 await WriteAsync(context, blocked).ConfigureAwait(false);

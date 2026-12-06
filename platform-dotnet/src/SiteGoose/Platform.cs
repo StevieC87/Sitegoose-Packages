@@ -335,7 +335,10 @@ public sealed class Platform
 
     /// <summary>late: a static-looking request let through, for
     /// Firewall.CountStatic after the response (firewall.md, `rate`).</summary>
-    internal Answer? Blocked(string remote, Func<string, string> header, string method, string target, out LateHit? late)
+    internal Answer? Blocked(string remote, Func<string, string> header, string method, string target, out LateHit? late) => Blocked(remote, header, method, target, null, out late);
+
+    /// <summary>routed: the path the framework routes (PathBase + Path), matched too.</summary>
+    internal Answer? Blocked(string remote, Func<string, string> header, string method, string target, string? routed, out LateHit? late)
     {
         late = null;
         var firewall = FirewallModule;
@@ -344,7 +347,7 @@ public sealed class Platform
         try
         {
             var ip = firewall.ClientIp(remote, header);
-            decision = firewall.Check(ip, method, target, header("user-agent"), header("accept"), header("cookie"), fetchSite: header("sec-fetch-site"));
+            decision = firewall.Check(ip, method, target, header("user-agent"), header("accept"), header("cookie"), fetchSite: header("sec-fetch-site"), routed: routed);
             if (decision.Action == "block" && decision.Rule == "challenge") return firewall.ChallengePage(ip, method);
             if (decision.Action != "block") late = decision.Late;
         }

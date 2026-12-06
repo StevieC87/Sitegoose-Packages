@@ -571,3 +571,24 @@ class PrivateFields(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScanFixesMiddleware(unittest.TestCase):
+    """Findings F3 and F36 of the 2026-12-06 scan."""
+
+    def test_wsgi_reads_no_body_for_the_apps_own_pages(self):
+        import io
+        from analytics_platform import _wsgi_body
+
+        class Body(io.BytesIO):
+            asked = []
+
+            def read(self, n=-1):
+                self.asked.append(n)
+                return super().read(n)
+
+        body = Body(b"x" * 10)
+        environ = {"CONTENT_LENGTH": str(10 ** 9), "wsgi.input": body}
+        _wsgi_body(environ)
+        from analytics_platform.proxy import MAX_BODY
+        self.assertEqual(body.asked, [MAX_BODY + 1], "never more than one byte past the proxy's limit")

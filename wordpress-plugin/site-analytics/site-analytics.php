@@ -436,10 +436,18 @@ function site_analytics_proxy_write_config(array $settings, $platform = null)
     ), true) . ";\n";
     foreach (site_analytics_proxy_config_dirs() as $dir) {
         site_analytics_storage_guard($dir);
+        // The folder is served by the web server: Apache and LiteSpeed refuse
+        // it, and the file is readable by the PHP user only (px.php runs as it).
+        if (!file_exists($dir . '/.htaccess')) {
+            @file_put_contents($dir . '/.htaccess', "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n");
+        }
         $path = $dir . '/' . $prefix . '.php';
         $tmp = $path . '.' . getmypid() . '.' . bin2hex(random_bytes(4));
-        if (@file_put_contents($tmp, $config) !== false && @rename($tmp, $path)) {
-            return $path;
+        if (@file_put_contents($tmp, $config) !== false) {
+            @chmod($tmp, 0600);
+            if (@rename($tmp, $path)) {
+                return $path;
+            }
         }
         @unlink($tmp);
     }
@@ -1135,9 +1143,39 @@ add_filter('gform_entry_is_spam', function ($is_spam, $form) {
     if ($is_spam) {
         return $is_spam;
     }
-    $fields = wp_unslash($_POST);
-    return site_analytics_platform_is_spam(is_array($fields) ? $fields : array(), null, null, is_array($form) && isset($form['title']) ? (string) $form['title'] : 'Gravity Forms');
+    return site_analytics_platform_is_spam(site_analytics_gravity_fields($form), null, null, is_array($form) && isset($form['title']) ? (string) $form['title'] : 'Gravity Forms');
 }, 20, 2);
+
+// A Gravity Forms entry as the spam check sees it: only the form's free-text
+// fields, by their labels. Gravity Forms posts every field as "input_<id>",
+// so a name says nothing about what it holds: a password, card or hidden field
+// is left out by its type, never sent.
+function site_analytics_gravity_fields($form)
+{
+    $posted = wp_unslash($_POST);
+    $posted = is_array($posted) ? $posted : array();
+    $fields = array();
+    if (isset($posted[AnalyticsPlatform\Forms::ANSWER])) {
+        $fields[AnalyticsPlatform\Forms::ANSWER] = $posted[AnalyticsPlatform\Forms::ANSWER];
+    }
+    $text = array('text', 'textarea', 'email', 'name', 'website');
+    foreach (is_array($form) && isset($form['fields']) && is_array($form['fields']) ? $form['fields'] : array() as $field) {
+        $type = is_object($field) ? (isset($field->type) ? $field->type : '') : (is_array($field) && isset($field['type']) ? $field['type'] : '');
+        $id = is_object($field) ? (isset($field->id) ? $field->id : '') : (is_array($field) && isset($field['id']) ? $field['id'] : '');
+        $label = is_object($field) ? (isset($field->label) ? $field->label : '') : (is_array($field) && isset($field['label']) ? $field['label'] : '');
+        if (!in_array((string) $type, $text, true) || !preg_match('/^\d+$/D', (string) $id)) {
+            continue;
+        }
+        $label = (string) $label !== '' ? (string) $label : 'input_' . $id;
+        foreach ($posted as $key => $value) {
+            // "input_3" and, for a name field's parts, "input_3_6".
+            if (is_string($value) && preg_match('/^input_' . $id . '(?:_\d+)?$/D', (string) $key)) {
+                $fields[$label . ($key === 'input_' . $id ? '' : ' ' . substr($key, strlen('input_' . $id) + 1))] = $value;
+            }
+        }
+    }
+    return $fields;
+}
 
 // ---- Maintenance mode and feature flags ------------------------------------------------
 // Maintenance: the front end only; wp-admin, logins, REST and ajax keep
@@ -1801,6 +1839,15 @@ function site_analytics_platform_save()
     $siteId = strtolower($field('site_id'));
     if ($siteId !== '' && !preg_match('/^[a-f0-9]{24}$/D', $siteId)) {
         return array('error', 'The site ID is 24 letters and numbers (0-9, a-f).');
+    }
+    // On a network the site ID, secret and proxy setting decide where the
+    // whole server's reports go (files, server updates, inventory): only a
+    // network administrator may change them, as with the collector URL.
+    if (is_multisite() && !current_user_can('manage_network_options')) {
+        $proxySent = $field('trust_proxy', (string) $settings['trust_proxy']);
+        if ($siteId !== (string) $settings['site_id'] || $field('secret') !== '' || $proxySent !== (string) $settings['trust_proxy']) {
+            return array('error', 'On a network, only a network administrator can change the site ID, secret or proxy setting. Nothing was saved.');
+        }
     }
     $settings['site_id'] = $siteId;
     // On a network only a network administrator may point it elsewhere.

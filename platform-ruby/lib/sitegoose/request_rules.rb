@@ -413,6 +413,8 @@ module SiteGoose
     # and all. overrides: the method names a POST asks to be routed as.
     # also_path: the path the app routes on (Rack's SCRIPT_NAME + PATH_INFO)
     # when the server read the target differently; a hit on either counts.
+    FORMAT_SUFFIX = %r{(?<=[^/])\.[^./]+\z}.freeze
+
     def prepare(method = "", target = "", user_agent = "", overrides: nil, also_path: nil)
       target = SiteGoose.text(target)
       # The path ends at the first "?" or "#", the query at a "#": a router
@@ -422,6 +424,9 @@ module SiteGoose
       query = mark && target[mark] == "?" ? target[(mark + 1)..].split("#", 2)[0].to_s : ""
       paths = [path_part]
       paths << SiteGoose.text(also_path) if also_path && !also_path.to_s.empty? && also_path != path_part
+      # Rails routes "/login.html" (and "/login.json") to the "/login" route,
+      # so the path without a format suffix on its last segment is matched too.
+      paths += paths.filter_map { |p| p.sub(FORMAT_SUFFIX, "") if p.match?(FORMAT_SUFFIX) }
       # Lower-cased after decoding: %55NION decodes to "UNION", which a
       # lower-cased "union select" rule would otherwise never see.
       queries = [query.downcase, decode_once(query).downcase]

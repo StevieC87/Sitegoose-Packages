@@ -106,7 +106,7 @@ class PlatformMiddleware:
         # The target as sent: request.path is decoded, get_full_path() encodes it again.
         target = request.META.get("RAW_URI") or request.META.get("REQUEST_URI") or request.get_full_path()
         late = {}
-        blocked = self.platform.blocked(ip, headers, request.method, target, late)
+        blocked = self.platform.blocked(ip, headers, request.method, target, late, routed=getattr(request, "path_info", None))
         if blocked:
             status, body, extra = blocked
             response = HttpResponse(body, status=status)

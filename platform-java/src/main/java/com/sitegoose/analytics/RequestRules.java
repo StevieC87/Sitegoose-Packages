@@ -475,6 +475,8 @@ public final class RequestRules {
         final String decodedPath;
         /** What the app's router will see; also the page a limit with each "path" counts apart. */
         final String routedPath;
+        /** The path decoded before ";params" are cut: an older router's order, matched too. */
+        final String decodedRoutedPath;
         final String rawQuery;
         final String decodedQuery;
         final String ua;
@@ -492,8 +494,11 @@ public final class RequestRules {
             rawQuery = query.toLowerCase(Locale.ROOT);
             ua = (userAgent == null ? "" : userAgent).toLowerCase(Locale.ROOT);
             decodedPath = normalizePath(decodeOnce(pathPart));
-            // What the app's router will see, from the whole path: a hit on any of the three counts.
-            routedPath = resolvePath(decodedPath);
+            // What the app's router will see, from the whole path: a hit on any form counts.
+            // Tomcat and Spring cut ";params" before decoding, so "/a;%2F..;/b"
+            // routes to "/a/b": an encoded "/" inside a parameter never makes a segment.
+            routedPath = resolvePath(normalizePath(decodeOnce(PARAMS.matcher(pathPart).replaceAll(""))));
+            decodedRoutedPath = resolvePath(decodedPath);
             // Lower-cased after decoding: %55NION decodes to "UNION".
             decodedQuery = decodeOnce(query).toLowerCase(Locale.ROOT);
             this.method = method == null ? "" : method.toUpperCase(Locale.ROOT);
@@ -501,6 +506,7 @@ public final class RequestRules {
     }
 
     private static final Pattern SCHEME = Pattern.compile("^[a-zA-Z][a-zA-Z0-9+.-]*:");
+    private static final Pattern PARAMS = Pattern.compile(";[^/]*");
 
     /**
      * The request target in origin form, as a server's own URL parser reads
@@ -534,7 +540,7 @@ public final class RequestRules {
             return false;
         }
         Section path = rule.sections.get("path");
-        if (path != null && !hits(path, request.rawPath, request.decodedPath, request.routedPath)) {
+        if (path != null && !hits(path, request.rawPath, request.decodedPath, request.routedPath, request.decodedRoutedPath)) {
             return false;
         }
         Section q = rule.sections.get("query");

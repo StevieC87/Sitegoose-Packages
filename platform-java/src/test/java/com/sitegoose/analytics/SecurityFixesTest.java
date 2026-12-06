@@ -220,4 +220,13 @@ class SecurityFixesTest {
         assertEquals("Order 12345, card [removed] please, call 0123 456 7890", sent.get("message"));
         assertEquals("25", sent.get("amount"));
     }
+
+    @Test
+    void pathParametersAreCutBeforeDecoding() {
+        // Finding F21 of the 2026-12-06 scan: Tomcat routes "/admin;%2F..;/x" to "/admin/x".
+        java.util.List<RequestRules.Rule> rules = RequestRules.compile(Json.map(Json.parse(
+                "{\"rules\":[{\"id\":\"admin\",\"action\":\"block\",\"path\":{\"prefix\":[\"/admin/\"]}}]}")));
+        RequestRules.Rule hit = RequestRules.match(rules, "GET", "/admin;%2F..;/x", "");
+        assertEquals("admin", hit == null ? null : hit.id);
+    }
 }

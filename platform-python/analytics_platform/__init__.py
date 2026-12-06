@@ -24,6 +24,7 @@ from . import _env
 from .core import Core, EXIT_DEADLINE, SESSION_HEADER, VERSION, begin_exit, header, request_target, within
 from .errors import add_breadcrumb, current_request, current_trail
 from .queries import current_queries
+from .proxy import MAX_BODY as _PROXY_MAX_BODY
 
 __all__ = ["create_platform", "Platform", "PlatformMiddleware", "VERSION"]
 
@@ -238,9 +239,14 @@ class Platform:
         firewall = self._modules.get("firewall")
         if not firewall:
             return
-        ip = request_or_ip if isinstance(request_or_ip, str) else self.request_ip(request_or_ip)
+        if isinstance(request_or_ip, str):
+            ip, fetch_site = request_or_ip, ""
+        else:
+            ip = self.request_ip(request_or_ip)
+            headers = getattr(request_or_ip, "headers", None) or {}
+            fetch_site = headers.get("Sec-Fetch-Site") or headers.get("sec-fetch-site") or "" if hasattr(headers, "get") else ""
         if ip:
-            firewall.login_failed(ip)
+            firewall.login_failed(ip, fetch_site)
 
     def request_ip(self, request):
         """The visitor's address for a Django, Flask or Starlette request."""
@@ -459,12 +465,13 @@ class Platform:
 
     # ---- Requests ----
 
-    def blocked(self, remote, headers, method, path, late=None):
+    def blocked(self, remote, headers, method, path, late=None, routed=None):
         """(status, body, headers) when the firewall turns the request away,
         else None. headers: a dict with lowercase names. path: the request
         target as sent, query string and all, not yet decoded (request_target).
         late: a dict given "static" when the request is a static file let
-        through, for count_static() after the response."""
+        through, for count_static() after the response. routed: the path
+        the framework routes on, when it can differ from the target's."""
         firewall = self._modules.get("firewall")
         if not firewall:
             return None
@@ -472,7 +479,7 @@ class Platform:
             ip = firewall.client_ip(remote, headers)
             decision = firewall.check(ip, method, path, header(headers, "user-agent"),
                                       header(headers, "accept"), header(headers, "cookie"),
-                                      fetch_site=header(headers, "sec-fetch-site"))
+                                      fetch_site=header(headers, "sec-fetch-site"), routed=routed)
             if decision["action"] == "block" and decision["rule"] == "challenge":
                 status, extra, body = firewall.challenge_page(ip, method)
                 return status, body, extra
@@ -514,16 +521,21 @@ class Platform:
             headers = {k[5:].replace("_", "-").lower(): v for k, v in environ.items() if k.startswith("HTTP_")}
             if environ.get("CONTENT_TYPE"):
                 headers["content-type"] = environ["CONTENT_TYPE"]
-            answered = platform.proxy_response(
-                environ.get("PATH_INFO", ""), environ.get("REQUEST_METHOD", ""), environ.get("QUERY_STRING", ""),
-                headers, _wsgi_body(environ), environ.get("REMOTE_ADDR", ""))
+            # The body is read only for the proxy's own addresses: every other
+            # request's body is the app's, and reading it here would buffer
+            # it all before the firewall has looked at the address.
+            answered = None
+            if platform.proxy is not None and platform.proxy.match(environ.get("PATH_INFO", "")) is not None:
+                answered = platform.proxy_response(
+                    environ.get("PATH_INFO", ""), environ.get("REQUEST_METHOD", ""), environ.get("QUERY_STRING", ""),
+                    headers, _wsgi_body(environ), environ.get("REMOTE_ADDR", ""))
             if answered:
                 status, extra, body = answered
                 start_response("%d " % status, list(extra))
                 return [body]
             late = {}
             blocked = platform.blocked(environ.get("REMOTE_ADDR", ""), headers, environ.get("REQUEST_METHOD", ""),
-                                       _wsgi_target(environ), late)
+                                       _wsgi_target(environ), late, routed=environ.get("PATH_INFO") or None)
             if blocked:
                 status, body, extra = blocked
                 start_response("%d %s" % (status, _reason(status)), extra)
@@ -716,7 +728,8 @@ def _wsgi_body(environ):
         length = int(environ.get("CONTENT_LENGTH") or 0)
     except ValueError:
         return b""
-    return environ["wsgi.input"].read(length) if length > 0 else b""
+    # One byte past the proxy's limit is enough for it to answer 413.
+    return environ["wsgi.input"].read(min(length, _PROXY_MAX_BODY + 1)) if length > 0 else b""
 
 
 class _Headers:
@@ -854,7 +867,8 @@ class PlatformMiddleware:
         self.platform = platform
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http":
+        kind = scope.get("type")
+        if kind not in ("http", "websocket"):
             return await self.app(scope, receive, send)
         headers = {}
         for k, v in scope.get("headers") or []:
@@ -867,6 +881,15 @@ class PlatformMiddleware:
             else:
                 headers[name] = value
         client = scope.get("client") or ("",)
+        if kind == "websocket":
+            # A WebSocket opens with a GET: the firewall and maintenance mode
+            # judge it like one, and a refusal closes it before it is accepted
+            # (the server answers the handshake with a 403).
+            target = request_target(scope.get("path", ""), scope.get("query_string", b""), scope.get("raw_path"))
+            if self.platform.blocked(client[0] or "", headers, "GET", target, {}):
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            return await self.app(scope, receive, send)
         # The tracker's own addresses, answered before anything else: a
         # visitor's beacon is our traffic, not a page of the site. Sending
         # runs in a thread, so the event loop keeps turning while it waits.
@@ -876,7 +899,8 @@ class PlatformMiddleware:
             while True:
                 message = await receive()
                 body += message.get("body", b"") or b""
-                if not message.get("more_body"):
+                # Past the proxy's limit it answers 413: no need to hold more.
+                if not message.get("more_body") or len(body) > _PROXY_MAX_BODY:
                     break
             answered = await asyncio.get_running_loop().run_in_executor(
                 None,
@@ -892,7 +916,12 @@ class PlatformMiddleware:
         # raw_path is the path as sent; servers that leave it out get path encoded again.
         target = request_target(scope.get("path", ""), scope.get("query_string", b""), scope.get("raw_path"))
         late = {}
-        blocked = self.platform.blocked(client[0] or "", headers, scope.get("method", ""), target, late)
+        # The app routes on the path without the mount prefix (root_path).
+        routed = scope.get("path", "")
+        root = scope.get("root_path") or ""
+        if root and routed.startswith(root):
+            routed = routed[len(root):] or "/"
+        blocked = self.platform.blocked(client[0] or "", headers, scope.get("method", ""), target, late, routed=routed)
         if blocked:
             status, body, extra = blocked
             await send({"type": "http.response.start", "status": status,

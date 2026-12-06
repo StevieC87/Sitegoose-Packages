@@ -6,16 +6,19 @@ script (standard library only) run by systemd. The protocol it follows is
 `sdk/protocols/firewall.md`.
 
 ```bash
-curl -fsSL https://YOUR_COLLECTOR_URL/downloads/agent/install.sh -o /tmp/agent-install.sh
-echo "INSTALL_SH_SUM  /tmp/agent-install.sh" | sha256sum -c - &&
-sudo ANALYTICS_ENDPOINT=https://YOUR_COLLECTOR_URL ANALYTICS_SITE_ID=YOUR_SITE_ID sh /tmp/agent-install.sh
+D=$(mktemp -d) &&
+curl -fsSL https://YOUR_COLLECTOR_URL/downloads/agent/install.sh -o "$D/install.sh" &&
+echo "INSTALL_SH_SUM  $D/install.sh" | sha256sum -c - &&
+sudo ANALYTICS_ENDPOINT=https://YOUR_COLLECTOR_URL ANALYTICS_SITE_ID=YOUR_SITE_ID sh "$D/install.sh"
 ```
 
 Take the command from the dashboard, which fills in `INSTALL_SH_SUM`. That line
 checks the install script before it runs, and the script checks the agent and
 its service file against the sums `build.sh` wrote into it, so a collector
 serving other files than the ones built installs nothing.
-`ANALYTICS_AGENT_SHA256` pins another agent (one you built yourself). It only
+`ANALYTICS_AGENT_SHA256` pins another agent (one you built yourself), and
+`ANALYTICS_SERVICE_SHA256` its service file: give both, or nothing is
+installed, since the unit runs as root too. It only
 helps while the dashboard isn't changed too: whoever controls the page the
 command is copied from can show another command.
 
@@ -907,3 +910,10 @@ HAProxy, take the pasted block out, reload, then delete `/etc/haproxy/analytics/
 
 After editing these files, run `./build.sh` to copy them where the collector
 serves them (`/downloads/agent/`).
+
+For a release, bump `VERSION` first. `./build.sh` also writes the version into
+`backend/Sections/CustomerDash/security/agentReleases.json`, which Health →
+Server compares every server's agent with. Add `--security "what it fixes"` to
+a release that fixes a security hole: every server still older then gets a
+feed item and an email (`backend/docs/MONITORING_ALERTS.md`, "Server agent
+updates"). The agent never updates itself.

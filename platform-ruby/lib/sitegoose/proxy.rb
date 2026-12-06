@@ -243,7 +243,16 @@ module SiteGoose
 
         out[name.split("-").map(&:capitalize).join("-")] = value.to_s.delete("\r\n")
       end
-      url = "#{@core.endpoint}/collectanalytics/#{rest}#{query.to_s.empty? ? '' : "?#{query}"}"
+      # Bytes a URL can't carry are percent-encoded, and the address is checked
+      # before the breaker: a visitor's bad query is the visitor's error (400),
+      # never a collector failure that would stop every visitor's beacons.
+      query = query.to_s.b.gsub(%r{[^A-Za-z0-9\-._~!$&'()*+,;=:@/?%]|%(?![0-9A-Fa-f]{2})}n) { |c| format("%%%02X", c.ord) }
+      url = "#{@core.endpoint}/collectanalytics/#{rest}#{query.empty? ? '' : "?#{query}"}"
+      begin
+        URI.parse(url)
+      rescue URI::Error
+        return [400, {}, ""]
+      end
       # Left alone for now: answered straight away; the tracker treats a
       # failed beacon as lost and carries on.
       return [502, { "retry-after" => BREAKER_OPEN_S.to_s }, ""] if resting?

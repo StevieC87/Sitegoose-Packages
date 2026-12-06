@@ -379,6 +379,15 @@ internal static class RequestRules
         }
     }
 
+    private static bool HitsAny(RuleSection section, string[] texts)
+    {
+        foreach (var text in texts)
+        {
+            if (Hits(section, text, text)) return true;
+        }
+        return false;
+    }
+
     private static bool Hits(RuleSection section, string raw, string decoded, string? routed = null)
     {
         var texts = new List<string>(3) { raw };
@@ -428,11 +437,15 @@ internal static class RequestRules
     /// The request rules and the page limits both match against it.</summary>
     internal sealed class Prepared
     {
-        public Prepared(string? method, string? target, string? userAgent)
+        /// <summary>routed: the path the framework routes (PathBase + Path),
+        /// matched as well, so the firewall and the router never disagree.</summary>
+        public Prepared(string? method, string? target, string? userAgent, string? routed = null)
         {
-            var t = target ?? "";
-            // A "#" ends the path and the query: every router drops it, so
-            // "/login#1" runs /login.
+            var whole = target ?? "";
+            var t = whole;
+            // A "#" ends the path and the query for most routers, so
+            // "/login#1" runs /login; Kestrel keeps it, so the whole target is
+            // matched too.
             var hash = t.IndexOf('#');
             if (hash >= 0) t = t.Substring(0, hash);
             var mark = t.IndexOf('?');
@@ -446,7 +459,37 @@ internal static class RequestRules
             // Lower-cased after decoding: %55NION decodes to "UNION".
             DecodedQuery = DecodeOnce(query).ToLowerInvariant();
             Method = (method ?? "").ToUpperInvariant();
+            var paths = new List<string> { RawPath, DecodedPath, RoutedPath };
+            var queries = new List<string> { RawQuery, DecodedQuery };
+            if (hash >= 0)
+            {
+                var wholeMark = whole.IndexOf('?');
+                var wholePath = wholeMark == -1 ? whole : whole.Substring(0, wholeMark);
+                var wholeQuery = wholeMark == -1 ? "" : whole.Substring(wholeMark + 1);
+                paths.Add(NormalizePath(wholePath));
+                paths.Add(NormalizePath(DecodeOnce(wholePath)));
+                paths.Add(RouterPath(wholePath));
+                queries.Add(wholeQuery.ToLowerInvariant());
+                queries.Add(DecodeOnce(wholeQuery).ToLowerInvariant());
+            }
+            if (!string.IsNullOrEmpty(routed)) paths.Add(NormalizePath(routed!));
+            Paths = Distinct(paths);
+            Queries = Distinct(queries);
         }
+
+        private static string[] Distinct(List<string> texts)
+        {
+            var seen = new List<string>(texts.Count);
+            foreach (var text in texts)
+            {
+                if (!seen.Contains(text)) seen.Add(text);
+            }
+            return seen.ToArray();
+        }
+
+        /// <summary>Every form of the path and the query a rule is matched against.</summary>
+        public string[] Paths { get; }
+        public string[] Queries { get; }
 
         public string Method { get; }
         public string RawPath { get; }
@@ -463,17 +506,17 @@ internal static class RequestRules
     internal static bool Matches(RequestRule rule, Prepared request)
     {
         if (rule.Methods.Length > 0 && Array.IndexOf(rule.Methods, request.Method) < 0) return false;
-        if (rule.Path != null && !Hits(rule.Path, request.RawPath, request.DecodedPath, request.RoutedPath)) return false;
-        if (rule.Query != null && !Hits(rule.Query, request.RawQuery, request.DecodedQuery)) return false;
+        if (rule.Path != null && !HitsAny(rule.Path, request.Paths)) return false;
+        if (rule.Query != null && !HitsAny(rule.Query, request.Queries)) return false;
         return rule.Ua == null || Hits(rule.Ua, request.Ua, request.Ua);
     }
 
     /// <summary>The first rule that matches, or null. target is the request
     /// target as the server received it, query string and all.</summary>
-    public static RequestRule? Match(List<RequestRule>? rules, string? method, string? target, string? userAgent)
+    public static RequestRule? Match(List<RequestRule>? rules, string? method, string? target, string? userAgent, string? routed = null)
     {
         if (rules == null || rules.Count == 0) return null;
-        var request = new Prepared(method, target, userAgent);
+        var request = new Prepared(method, target, userAgent, routed);
         foreach (var rule in rules)
         {
             if (Matches(rule, request)) return rule;

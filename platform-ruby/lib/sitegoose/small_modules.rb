@@ -27,12 +27,15 @@ module SiteGoose
     DIGITS = /(?a)\b(?:\d[ -]?){12,18}\d\b/.freeze
     MAX_FIELDS = 50
     ANSWER = "analytics-shield"
+    MAX_TOKEN = 4096
 
     # Rails and Rack nest "user[email]" as {"user" => {"email" => ...}}: put
     # back as the form named them, so a label is what the visitor saw.
     def self.flat(fields, prefix = nil, out = {}, depth = 0)
       (fields || {}).each do |label, value|
-        name = prefix ? "#{prefix}[#{label}]" : label.to_s
+        # Mended first: a name that isn't valid UTF-8 would raise in the checks.
+        label = SiteGoose.text(label)
+        name = prefix ? "#{prefix}[#{label}]" : label
         if value.is_a?(Hash)
           flat(value, name, out, depth + 1) if depth < 3
         else
@@ -80,7 +83,12 @@ module SiteGoose
       fields = (fields || {}).to_h { |k, v| [k.to_s, v] }
       token = fields[ANSWER]
       token = token.first if token.is_a?(Array)
-      body = { "token" => token.is_a?(String) ? token : "", "fields" => Forms.plain_fields(fields), "ip" => ip.to_s }
+      token = token.is_a?(String) ? SiteGoose.text(token) : ""
+      # A real answer is a short signed token: anything longer is no answer
+      # the tracker gave, and sent on it would be refused and the form let in.
+      return { ok: false, spam: true, reasons: ["forged"], checked: true } if token.bytesize > MAX_TOKEN
+
+      body = { "token" => token, "fields" => Forms.plain_fields(fields), "ip" => ip.to_s }
       { "email" => email, "name" => name, "form" => form }.each { |k, v| body[k] = v if v.is_a?(String) }
       res = @core.request("forms", "/collectanalytics/shield/verify", body: body)
       if res.nil? || res.status >= 500 || [403, 429].include?(res.status)
@@ -130,9 +138,16 @@ module SiteGoose
 
       entry = {
         "at" => SiteGoose.iso_now, "action" => action[0, 64], "actor" => SiteGoose.text(actor, 200),
-        "target" => SiteGoose.text(target, 300), "details" => details, "actor_ip" => actor_ip.to_s,
-        "session_id" => session_id.to_s
+        "target" => SiteGoose.text(target, 300), "details" => details, "actor_ip" => SiteGoose.text(actor_ip, 64),
+        "session_id" => SiteGoose.text(session_id, 200)
       }
+      # Encoded now: an entry JSON can't take loses this entry only.
+      begin
+        JSON.generate(entry)
+      rescue StandardError
+        @core.log("audit", "entry could not be encoded, dropped")
+        return
+      end
       full = @lock.synchronize do
         return if @queue.size >= QUEUE_MAX
 

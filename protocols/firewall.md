@@ -390,9 +390,13 @@ All in memory, no network call:
    but beacons are never rate-limited, checked or matched against request
    rules.
 4. Else a probe (`probes` above) → `probe`.
-5. Else the first matching request rule (above) → `request:<id>`; in block mode
-   and with the rule's action `block`, ban the address for its `ban` seconds
-   too, as the rate limit does.
+5. Else the first matching request rule (above) that blocks (block mode,
+   action `block`) → `request:<id>`, and ban the address for its `ban` seconds
+   too, as the rate limit does. A match that is only watched (action
+   `monitor`, or any match in monitor mode) is reported as `request:<id>`,
+   action `monitor`, and the check **goes on** to steps 6 and 7, as a watched
+   page limit does: watching the login page must not exempt it from the page
+   limits or the rate limit.
 6. Else, unless the address is in `goodbots` or `limits.exempt` or the
    request is for a static file (`rate` above: it is compared with the
    counts so far instead, and counted after the response): count it toward every page limit that

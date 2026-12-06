@@ -893,13 +893,26 @@ class Firewall
     // Counted here (past the site's limit the address is banned straight
     // away, with APCu) and reported, so it counts on the Security page and
     // gets banned on the site's other servers too.
-    public function loginFailed($ip = null)
+    // $fetchSite: the request's Sec-Fetch-Site header (default: this request's).
+    public function loginFailed($ip = null, $fetchSite = null)
     {
         try {
             $ip = $ip === null ? $this->clientIp() : (string) $ip;
             $key = self::ipKey($ip);
             $rules = $this->rules();
             if ($key === null || ($rules && self::has($rules['allow'], $key))) {
+                return;
+            }
+            if ($fetchSite === null) {
+                $fetchSite = isset($_SERVER['HTTP_SEC_FETCH_SITE']) ? $_SERVER['HTTP_SEC_FETCH_SITE'] : '';
+            }
+            // Another site made the visitor's browser post this failed login:
+            // reported as refused, and nobody is banned for it, here or elsewhere.
+            if (self::crossSite($fetchSite)) {
+                $this->report(array(
+                    'at' => gmdate('Y-m-d\TH:i:s\Z'), 'ip' => $ip, 'rule' => 'login', 'action' => 'refused',
+                    'method' => '', 'path' => '', 'user_agent' => '',
+                ));
                 return;
             }
             $login = $rules && !empty($rules['login']) ? $rules['login'] : null;

@@ -53,6 +53,7 @@ internal sealed class LateHit
     public string? Method;
     public string? Path;
     public string? UserAgent;
+    public string? Routed;
 }
 
 internal sealed class Probes
@@ -404,10 +405,10 @@ internal sealed class Firewall
     /// that blocks and the first one over it that only watches; either may be
     /// null. Nothing is banned: the cap lifts when the window ends.</summary>
     /// <summary>peek: as OverRate's.</summary>
-    private (PageLimit? Blocking, PageLimit? Watched) OverLimits(List<PageLimit> limits, string counter, string? method, string? path, string? userAgent, bool blockMode, double now, bool peek = false)
+    private (PageLimit? Blocking, PageLimit? Watched) OverLimits(List<PageLimit> limits, string counter, string? method, string? path, string? userAgent, bool blockMode, double now, bool peek = false, string? routed = null)
     {
         PageLimit? blocking = null, watched = null;
-        var request = new RequestRules.Prepared(method, path, userAgent);
+        var request = new RequestRules.Prepared(method, path, userAgent, routed);
         foreach (var limit in limits)
         {
             if (!RequestRules.Matches(limit.Match, request)) continue;
@@ -522,7 +523,7 @@ internal sealed class Firewall
         if (late == null || rules == null || !(status >= 400 || (routed && status != 304))) return;
         var at = now ?? J.UnixNow();
         if (late.Rate && rules.Rate is { } rate) OverRate(late.Counter, rate, at);
-        if (late.Limits && rules.Limits.Count > 0) OverLimits(rules.Limits, late.Counter, late.Method, late.Path, late.UserAgent, false, at);
+        if (late.Limits && rules.Limits.Count > 0) OverLimits(rules.Limits, late.Counter, late.Method, late.Path, late.UserAgent, false, at, routed: late.Routed);
     }
 
     // A response's Content-Type that is a file's (an image, a font, a script,
@@ -647,7 +648,7 @@ internal sealed class Firewall
     /// <summary>Allowed addresses skip every other rule. accept and cookie (the
     /// request's headers) are for the browser check: rule "challenge", status
     /// 503, answered with ChallengePage(). fetchSite: the Sec-Fetch-Site header.</summary>
-    public FirewallDecision Check(string ip, string? method = "", string? path = "", string? userAgent = "", string? accept = "", string? cookie = "", double? now = null, string? fetchSite = null)
+    public FirewallDecision Check(string ip, string? method = "", string? path = "", string? userAgent = "", string? accept = "", string? cookie = "", double? now = null, string? fetchSite = null, string? routed = null)
     {
         var rules = RulesNow;
         if (rules == null || !rules.Enabled) return FirewallDecision.Allow;
@@ -677,7 +678,7 @@ internal sealed class Firewall
         }
         if (rule.Length == 0)
         {
-            var matched = RequestRules.Match(rules.Requests, method, path, userAgent);
+            var matched = RequestRules.Match(rules.Requests, method, path, userAgent, routed);
             if (matched != null)
             {
                 rule = "request:" + matched.Id;
@@ -702,7 +703,7 @@ internal sealed class Firewall
         if (rule.Length == 0 && rules.Limits.Count > 0 && !rules.GoodBots.Has(key) && !rules.LimitsExempt.Has(key))
         {
             lateLimits = fetchesFile;
-            var over = OverLimits(rules.Limits, counter, method, path, userAgent, action == "block", at, fetchesFile);
+            var over = OverLimits(rules.Limits, counter, method, path, userAgent, action == "block", at, fetchesFile, routed);
             if (over.Blocking != null)
             {
                 rule = "limit:" + over.Blocking.Match.Id;
@@ -739,7 +740,7 @@ internal sealed class Firewall
         }
         // What CountStatic needs after the response of a static file that goes on to the app.
         var late = (lateRate || lateLimits) && (rule.Length == 0 || action != "block")
-            ? new LateHit { Counter = counter, Rate = lateRate, Limits = lateLimits, Method = method, Path = path, UserAgent = userAgent }
+            ? new LateHit { Counter = counter, Rate = lateRate, Limits = lateLimits, Method = method, Path = path, UserAgent = userAgent, Routed = routed }
             : null;
         if (watched != null)
         {

@@ -28,7 +28,7 @@ class SharedCases(unittest.TestCase):
         for request in self.cases["requests"]:
             matched = match_request(self.rules, request["method"], request["target"], request["ua"])
             got = matched["id"] if matched else None
-            self.assertEqual(got, request["expect"], "%s: %s %s" % (request["why"], request["method"], request["target"]))
+            self.assertEqual(got, request.get("expect_python", request["expect"]), "%s: %s %s" % (request["why"], request["method"], request["target"]))
 
     def test_a_rule_with_nothing_to_match_is_dropped(self):
         self.assertEqual(compile_rules({"rules": [{"id": "empty", "action": "block"}]}), [])

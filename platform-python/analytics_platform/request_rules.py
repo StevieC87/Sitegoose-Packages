@@ -293,11 +293,7 @@ def _search(regex, anchors, text):
     return False
 
 
-def _hits(section, raw, decoded, routed=None):
-    texts = [raw]
-    for text in (decoded, routed):
-        if text is not None and text not in texts:
-            texts.append(text)
+def _hits(section, texts):
     for text in texts:
         if text in section.get("exact", ()):
             return True
@@ -313,21 +309,40 @@ def _hits(section, raw, decoded, routed=None):
     return False
 
 
-def prepare(method="", path="", user_agent=""):
+def prepare(method="", path="", user_agent="", routed=None):
     """The request as every rule and page limit reads it, worked out once.
     `path` is the request target as the server received it, query string and
     all. The firewall prepares a request once and hands the result to both
     match_request and match_limits, so the path is decoded and routed once.
-    A "#" ends the path and the query: a raw client can send one, and every
-    router drops it, so "POST /login#1" runs the login."""
-    target = str(path or "")
+    A "#" ends the path and the query for most routers, so "POST /login#1"
+    runs the login; some servers hand what follows it to the app, though, so
+    the target uncut is matched too, and a hit on either counts. routed: the
+    path the framework routes on (PATH_INFO, Django's path_info, the ASGI
+    path without root_path) when it can differ from the target's."""
+    whole = str(path or "")
+    target = whole
     end = target.find("#")
     if end != -1:
         target = target[:end]
     mark = target.find("?")
     bare = target if mark == -1 else target[:mark]
     query = "" if mark == -1 else target[mark + 1:]
+    whole_mark = whole.find("?")
+    whole_bare = whole if whole_mark == -1 else whole[:whole_mark]
+    whole_query = "" if whole_mark == -1 else whole[whole_mark + 1:]
+    paths = []
+    for p in (bare, whole_bare) + ((str(routed),) if routed else ()):
+        for text in (_normalize_path(p), _normalize_path(_decode_once(p)), _router_path(p)):
+            if text not in paths:
+                paths.append(text)
+    queries = []
+    for q in (query, whole_query):
+        for text in (q.lower(), _decode_once(q).lower()):
+            if text not in queries:
+                queries.append(text)
     return {
+        "paths": paths,
+        "queries": queries,
         "method": str(method or "").upper(),
         "raw_path": _normalize_path(bare),
         "decoded_path": _normalize_path(_decode_once(bare)),
@@ -345,11 +360,11 @@ def prepare(method="", path="", user_agent=""):
 def _matches(rule, request):
     if rule["methods"] and request["method"] not in rule["methods"]:
         return False
-    if "path" in rule and not _hits(rule["path"], request["raw_path"], request["decoded_path"], request["routed_path"]):
+    if "path" in rule and not _hits(rule["path"], request["paths"]):
         return False
-    if "query" in rule and not _hits(rule["query"], request["raw_query"], request["decoded_query"]):
+    if "query" in rule and not _hits(rule["query"], request["queries"]):
         return False
-    if "ua" in rule and not _hits(rule["ua"], request["ua"], request["ua"]):
+    if "ua" in rule and not _hits(rule["ua"], (request["ua"],)):
         return False
     return True
 

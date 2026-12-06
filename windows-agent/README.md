@@ -247,6 +247,11 @@ PowerShell 5.1 lacks, as well as any non-ASCII byte.
 
 `./build.sh` copies the agent and installer to
 `expresscollect/public/downloads/agent/windows/`.
+For a release, bump `$script:AgentVersion` first; `./build.sh` writes it into
+`backend/Sections/CustomerDash/security/agentReleases.json`, and
+`./build.sh --security "what it fixes"` marks it as a security fix, which
+emails every server still older (`backend/docs/MONITORING_ALERTS.md`, "Server
+agent updates").
 
 ## What is and isn't verified
 

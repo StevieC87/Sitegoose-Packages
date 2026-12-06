@@ -491,3 +491,18 @@ class SmallFixesTest < Minitest::Test
     assert_equal [1], made.module("performance").rows.values.map { |r| r[:count] }
   end
 end
+
+# Findings F5, F22, F23, F27 and F39 of the 2026-12-06 scan.
+class ScanFixesRubyTest < Minitest::Test
+  def test_rails_format_suffix_is_matched
+    req = SiteGoose::RequestRules.prepare("POST", "/login.html")
+    assert_includes req[:path_texts], "/login"
+  end
+
+  def test_unencodable_ids_do_not_raise
+    bad = "\xFF\xFE".b
+    assert SiteGoose.text(bad).valid_encoding?
+    fields = SiteGoose::Forms.plain_fields({ bad => "x", "password\xFF".b => "secret" })
+    refute fields.values.include?("secret")
+  end
+end

@@ -409,16 +409,31 @@ class RequestRules
         $mark = strpos($target, '?');
         $sent = $mark === false ? $target : substr($target, 0, $mark);
         $rawQuery = strtolower($mark === false ? '' : substr($target, $mark + 1));
+        $routed = self::routedPath($sent);
         return array(
+            // The forms PHP runs a script path as: "/index.php/login" is the
+            // app's "/login" (PATH_INFO), and "/shell.php/x" runs "/shell.php".
+            'script' => self::scriptForms($routed),
             'method' => strtoupper((string) $method),
             'path' => self::normalizePath($sent),
             'decoded_path' => self::normalizePath(self::decodeOnce($sent)),
-            'routed' => self::routedPath($sent),
+            'routed' => $routed,
             'query' => $rawQuery,
             // Lowered again after decoding: %55NION is UNION, and the patterns are lower case.
             'decoded_query' => strtolower(self::decodeOnce($rawQuery)),
             'ua' => strtolower((string) $userAgent),
         );
+    }
+
+    // A path with a PHP script in it (".php", ".phtml", ".phar" ending a
+    // segment that isn't the last): the path cut after that script, which is
+    // what runs, and what follows it, which a front controller routes on.
+    public static function scriptForms($routed)
+    {
+        if (!preg_match('#^(/(?:[^/]*/)*?[^/]*\.ph(?:p|tml|ar))(/.*)$#i', (string) $routed, $m)) {
+            return array();
+        }
+        return array_values(array_unique(array($m[1], $m[2])));
     }
 
     // Whether one compiled rule (or page limit) matches a prepare()d request:
@@ -428,7 +443,8 @@ class RequestRules
         if ($rule['methods'] && !in_array($request['method'], $rule['methods'], true)) {
             return false;
         }
-        if (isset($rule['path']) && !self::hits($rule['path'], $request['path'], $request['decoded_path'], $request['routed'])) {
+        $script = isset($request['script']) ? $request['script'] : array();
+        if (isset($rule['path']) && !self::hits($rule['path'], $request['path'], $request['decoded_path'], $request['routed'], ...$script)) {
             return false;
         }
         if (isset($rule['query']) && !self::hits($rule['query'], $request['query'], $request['decoded_query'])) {

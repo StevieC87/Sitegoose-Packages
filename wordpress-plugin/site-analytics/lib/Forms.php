@@ -31,21 +31,42 @@ class Forms
         $this->core = $core;
     }
 
+    // Nested fields ("user[password]" arrives as $_POST['user']['password'])
+    // are walked: a field is left out when any name on its path is private,
+    // and labelled as the form named it. Only a list (checkboxes) is joined.
     public static function plainFields(array $fields)
     {
         $out = array();
-        foreach (array_slice($fields, 0, self::MAX_FIELDS, true) as $label => $value) {
-            if (preg_match(self::PRIVATE_FIELD, (string) $label)) {
+        self::flatFields($fields, null, $out, 0);
+        return $out;
+    }
+
+    private static function flatFields(array $fields, $prefix, array &$out, $depth)
+    {
+        foreach ($fields as $name => $value) {
+            if (count($out) >= self::MAX_FIELDS) {
+                return;
+            }
+            if (preg_match(self::PRIVATE_FIELD, (string) $name)) {
                 continue;
             }
+            $label = $prefix === null ? (string) $name : $prefix . '[' . $name . ']';
             if (is_array($value)) {
-                $value = implode(', ', array_filter($value, 'is_string'));
+                if ($value && array_keys($value) === range(0, count($value) - 1)) {
+                    $value = implode(', ', array_filter($value, function ($v) {
+                        return is_string($v) || is_numeric($v);
+                    }));
+                } else {
+                    if ($depth < 3) {
+                        self::flatFields($value, $label, $out, $depth + 1);
+                    }
+                    continue;
+                }
             }
             if (is_string($value) || is_numeric($value)) {
-                $out[substr((string) $label, 0, 100)] = self::withoutCardNumbers(substr((string) $value, 0, 2000));
+                $out[substr($label, 0, 100)] = self::withoutCardNumbers(substr((string) $value, 0, 2000));
             }
         }
-        return $out;
     }
 
     // Replaces anything shaped like a card number, and passing Luhn, with

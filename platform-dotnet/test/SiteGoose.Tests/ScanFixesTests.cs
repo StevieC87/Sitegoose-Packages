@@ -172,4 +172,16 @@ public class ScanFixesTests
         var message = Forms.PlainFields(new[] { new System.Collections.Generic.KeyValuePair<string, string[]>("message", new[] { "pay with 5555555555554444 please" }) });
         Assert.Equal("pay with [removed] please", message["message"]);
     }
+
+    [Fact]
+    public void RulesAlsoMatchThePathTheFrameworkRoutes()
+    {
+        // Findings F18 and F20 of the 2026-12-06 scan.
+        var rules = RequestRules.Compile(Shared.Parse("{\"rules\":[{\"id\":\"admin\",\"action\":\"block\",\"path\":{\"exact\":[\"/admin\"]}}]}"));
+        // A target none of the three forms reads as /admin, routed there by the framework.
+        Assert.Null(RequestRules.Match(rules, "GET", "/a/b//../admin", ""));
+        Assert.Equal("admin", RequestRules.Match(rules, "GET", "/a/b//../admin", "", "/admin")?.Id);
+        // Kestrel keeps a "#": the whole target is matched as well as the cut one.
+        Assert.Equal("admin", RequestRules.Match(rules, "GET", "/x#/../../admin", "")?.Id);
+    }
 }

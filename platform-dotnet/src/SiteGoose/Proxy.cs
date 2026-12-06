@@ -202,6 +202,16 @@ public sealed class Proxy
         return buffer.ToArray();
     }
 
+    private static string VisibleAscii(string? value)
+    {
+        var text = value ?? "";
+        foreach (var c in text)
+        {
+            if (c < 0x20 || c > 0x7e) return "";
+        }
+        return text;
+    }
+
     private async Task<Answer> CollectorAsync(string rest, string method, string? query, Func<string, string> header, byte[]? body, string clientIp)
     {
         var m = (string.IsNullOrEmpty(method) ? "GET" : method).ToUpperInvariant();
@@ -222,9 +232,10 @@ public sealed class Proxy
         if (Resting) return Empty(502);
         var q = (query ?? "").TrimStart('?');
         var url = core.Endpoint + "/collectanalytics/" + rest + (q.Length > 0 ? "?" + q : "");
+        HttpRequestMessage request;
         try
         {
-            using var request = new HttpRequestMessage(m == "POST" ? HttpMethod.Post : HttpMethod.Get, url);
+            request = new HttpRequestMessage(m == "POST" ? HttpMethod.Post : HttpMethod.Get, url);
             // The visitor's address: the collector needs it for the country, the
             // daily visitor ID and the per-visitor rate limit.
             request.Headers.TryAddWithoutValidation("X-Forwarded-For", clientIp ?? "");
@@ -232,7 +243,9 @@ public sealed class Proxy
             if (m == "POST") request.Content = new ByteArrayContent(body ?? Array.Empty<byte>());
             foreach (var name in PassHeaders)
             {
-                var value = (header(name) ?? "").Replace("\r", "").Replace("\n", "");
+                // Visible ASCII only: anything else makes HttpClient throw
+                // before sending, which is the visitor's doing, not the collector's.
+                var value = VisibleAscii(header(name));
                 if (value.Length == 0) continue;
                 if (name == "Content-Type")
                 {
@@ -243,6 +256,16 @@ public sealed class Proxy
                     request.Headers.TryAddWithoutValidation(name, value);
                 }
             }
+        }
+        catch (Exception)
+        {
+            // A request the visitor made that can't be sent: theirs to fix,
+            // and never a reason to rest the collector for everyone.
+            return Empty(400);
+        }
+        try
+        {
+            using var sending = request;
             using var timeout = new CancellationTokenSource(Timeout);
             using var answer = await core.Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
             if ((int)answer.StatusCode is 502 or 503 or 504) Rest();

@@ -67,7 +67,7 @@ try { Add-Type -AssemblyName System.Numerics -ErrorAction SilentlyContinue } cat
 
 # ---- Constants -------------------------------------------------------------------
 
-$script:AgentVersion = '0.3.1'
+$script:AgentVersion = '0.3.2'
 $script:RulePrefix = 'AnalyticsAgent'
 $script:FwGroup = 'AnalyticsAgent'
 $script:FwDescription = 'Written by the analytics agent; changed in place. Remove with: analytics-agent.ps1 clear'
@@ -2652,7 +2652,8 @@ $script:BackupWorker = $null
 $script:BackupWorkerAt = 0.0
 $script:BackupRemovedAt = 0.0
 $script:RunIdPattern = '^\d{8}T\d{6}Z$'
-$script:DbNamePattern = '^[A-Za-z0-9_$.-]{1,128}$'
+# Never a leading '-': the dump tools would read the name as one of their options.
+$script:DbNamePattern = '^[A-Za-z0-9_$.][A-Za-z0-9_$.-]{0,127}$'
 $script:MysqlSystem = @('information_schema', 'performance_schema', 'sys', 'mysql')
 # Never swapped whole by a restore: putting one of these back by renaming
 # would take Windows down with it. `restore ... -Into` copies them out instead.
@@ -2959,6 +2960,33 @@ function Get-ToolFor {
 
 $script:PrivateFolders = @{}
 
+function Test-TrustedOwner([string]$Path) {
+    # Whether the folder and everything in it was made by SYSTEM, Administrators
+    # or TrustedInstaller. %ProgramData% lets every user create folders: one
+    # made by anyone else may hold a planted config or program, and its maker
+    # may keep a handle open to put their access back after a takeover.
+    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    try {
+        $items = @(Get-Item -LiteralPath $Path -Force) + @(Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction Stop)
+        foreach ($item in $items) {
+            $owner = (Get-Acl -LiteralPath $item.FullName).GetOwner([Security.Principal.SecurityIdentifier]).Value
+            if ($trusted -notcontains $owner) { return $false }
+        }
+    } catch { return $false }
+    return $true
+}
+
+function New-ProtectedFolder([string]$Path) {
+    # Made with its ACL in one step: no moment when other users may add files.
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule ((New-Object Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    }
+    [void][IO.Directory]::CreateDirectory($Path, $acl)
+}
+
 function New-PrivateFolder {
     # The folder made if missing and, on Windows, open to SYSTEM and
     # Administrators only, whatever the folder above it allows: "temp_dir"
@@ -2972,9 +3000,13 @@ function New-PrivateFolder {
     param([string]$Path)
     if ($script:PrivateFolders.ContainsKey($Path)) { return }
     $existed = Test-Path -LiteralPath $Path
-    if (-not $existed) { New-Item -ItemType Directory -Path $Path -Force | Out-Null }
+    if (-not $existed -and $env:OS -ne 'Windows_NT') { New-Item -ItemType Directory -Path $Path -Force | Out-Null }
     if ($env:OS -eq 'Windows_NT') {
-        if (Test-ReparsePoint $Path) { throw "$Path is a junction or link: remove it, the agent makes the folder itself" }
+        if ($existed -and (Test-ReparsePoint $Path)) { throw "$Path is a junction or link: remove it, the agent makes the folder itself" }
+        # Never adopted when someone else made it or anything in it: its maker
+        # could swap what is inside while it is taken over.
+        if ($existed -and -not (Test-TrustedOwner $Path)) { throw "$Path was not made by an administrator: remove it, the agent makes the folder itself" }
+        if (-not $existed) { New-ProtectedFolder $Path }
         $icacls = Join-Path $env:windir 'System32\icacls.exe'
         if ($existed) {
             & $icacls $Path '/setowner' '*S-1-5-32-544' '/T' '/C' | Out-Null
@@ -4316,7 +4348,9 @@ function Invoke-BackupCommand {
             $v = Get-ResticVersion $bc
             if (-not $v -or $v -lt [version]'0.17.0') { Write-Host "Installing restic $($script:ResticVersion)..."; Install-Restic }
             Write-Host ('restic ' + (Get-ResticVersion $bc))
-            if (-not (Test-Path -LiteralPath $bc.password_file)) {
+            if (Test-Path -LiteralPath $bc.password_file) {
+                Write-Host "Using the password already in $($bc.password_file)."
+            } else {
                 $bytes = New-Object byte[] 32
                 [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
                 $password = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')

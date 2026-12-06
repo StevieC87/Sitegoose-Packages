@@ -43,11 +43,19 @@ module SiteGoose
       return "" unless name.is_a?(String) && !name.empty? && @core.on?("analytics")
 
       fields = (fields || {}).each_with_object({}) { |(k, v), out| out[k.to_s] = v }
-      event = { "timestamp" => SiteGoose.iso_now, "session_id" => session_id.to_s }
+      event = { "timestamp" => SiteGoose.iso_now, "session_id" => SiteGoose.text(session_id, 200) }
       event.merge!(fields)
       event["event_name"] = name[0, 100]
       event["event_uid"] = fields["event_uid"].to_s.empty? ? SecureRandom.uuid : fields["event_uid"].to_s
       event["numeric_value"] = event["numeric_value"].to_s if event["numeric_value"].is_a?(Numeric)
+      # Encoded now: an event JSON can't take is dropped alone, instead of
+      # failing its whole batch at every flush.
+      begin
+        JSON.generate(event)
+      rescue StandardError
+        @core.log("analytics", "event could not be encoded, dropped")
+        return ""
+      end
       full = @lock.synchronize do
         if @queue.size >= QUEUE_MAX
           @core.log("analytics", "queue full, event dropped")
