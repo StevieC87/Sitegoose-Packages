@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
@@ -70,6 +71,9 @@ final class Core {
     private volatile Map<String, Object> flags = Collections.emptyMap();
     private volatile Map<String, Object> maintenance = Collections.singletonMap("on", false);
     private volatile String etag = "";
+    // The dashboard's Check now (inventory.md), and who hears of each fetch.
+    private volatile InventoryRefresh inventoryRefresh;
+    private final List<Runnable> configListeners = new CopyOnWriteArrayList<>();
     private List<String> loaded = new ArrayList<>();
     private Periodic job;
 
@@ -292,7 +296,44 @@ final class Core {
         }
     }
 
+    /** The dashboard's request for a fresh inventory. */
+    static final class InventoryRefresh {
+        final String id;
+        final String at;
+
+        InventoryRefresh(String id, String at) {
+            this.id = id;
+            this.at = at;
+        }
+    }
+
+    private static final Pattern REFRESH_ID = Pattern.compile("^[a-f0-9]{24}$");
+
+    /** Calls listener after every switches fetch. */
+    void onConfig(Runnable listener) {
+        configListeners.add(listener);
+    }
+
+    /** The dashboard's request for a fresh inventory, if any. */
+    InventoryRefresh inventoryRefresh() {
+        return isOn("inventory") ? inventoryRefresh : null;
+    }
+
     double syncSwitches() {
+        try {
+            return fetchSwitches();
+        } finally {
+            for (Runnable listener : configListeners) {
+                try {
+                    listener.run();
+                } catch (RuntimeException error) {
+                    log("core", "config listener failed: " + error.getMessage());
+                }
+            }
+        }
+    }
+
+    private double fetchSwitches() {
         Map<String, String> extra = new LinkedHashMap<>();
         extra.put("X-Platform-Modules", String.join(",", loaded));
         String app = checkIn();
@@ -347,6 +388,12 @@ final class Core {
             }
         }
         headers = pairs;
+        // The dashboard's Check now: a fresh inventory, wanted once.
+        Map<String, Object> refresh = Json.map(data.get("inventory_refresh"));
+        Object id = refresh == null ? null : refresh.get("id");
+        Object at = refresh == null ? null : refresh.get("at");
+        inventoryRefresh = id instanceof String && at instanceof String && REFRESH_ID.matcher((String) id).matches()
+                ? new InventoryRefresh((String) id, (String) at) : null;
     }
 
     /** One of SECURITY_HEADERS, in any case, with a value of visible ASCII, spaces and tabs, at most 4,000 characters. */

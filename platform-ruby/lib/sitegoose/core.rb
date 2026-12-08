@@ -360,6 +360,8 @@ module SiteGoose
       @flags = {}
       @maintenance = { "on" => false }
       @etag = ""
+      @inventory_refresh = nil
+      @config_listeners = []
       @loaded = []
       @job = nil
     end
@@ -463,18 +465,42 @@ module SiteGoose
       headers["X-Platform-App"] = app if app
       headers["If-None-Match"] = @etag unless @etag.empty?
       res = request("core", "/events/platform/config?site_id=#{@site_id}", method: "GET", auth: :bearer, headers: headers)
-      return RETRY unless res && res.status == 200
-
-      data = res.json
-      data = {} unless data.is_a?(Hash)
-      if data["v"] == 1 && data["modules"].is_a?(Hash)
-        @switches = data["modules"]
-        @flags = data["flags"].is_a?(Hash) ? data["flags"] : {}
-        @maintenance = data["maintenance"].is_a?(Hash) ? data["maintenance"] : { "on" => false }
-        @headers = (data["headers"].is_a?(Array) ? data["headers"] : []).select { |pair| Core.safe_header?(pair) }
-        @etag = res.headers["etag"].to_s
+      wait = RETRY
+      if res && res.status == 200
+        data = res.json
+        data = {} unless data.is_a?(Hash)
+        if data["v"] == 1 && data["modules"].is_a?(Hash)
+          @switches = data["modules"]
+          @flags = data["flags"].is_a?(Hash) ? data["flags"] : {}
+          @maintenance = data["maintenance"].is_a?(Hash) ? data["maintenance"] : { "on" => false }
+          @headers = (data["headers"].is_a?(Array) ? data["headers"] : []).select { |pair| Core.safe_header?(pair) }
+          # The dashboard's Check now: a fresh inventory, wanted once.
+          refresh = data["inventory_refresh"]
+          @inventory_refresh = if refresh.is_a?(Hash) && refresh["id"].is_a?(String) && refresh["at"].is_a?(String) &&
+                                  refresh["id"].match?(/\A[a-f0-9]{24}\z/)
+                                 { "id" => refresh["id"], "at" => refresh["at"] }
+                               end
+          @etag = res.headers["etag"].to_s
+        end
+        wait = [MIN_SYNC, (data["sync"].is_a?(Numeric) && data["sync"].positive? ? data["sync"].to_i : RETRY)].max
       end
-      [MIN_SYNC, (data["sync"].is_a?(Numeric) && data["sync"].positive? ? data["sync"].to_i : RETRY)].max
+      @config_listeners.dup.each do |listener|
+        listener.call
+      rescue StandardError => e
+        log("core", "config listener failed:", e.message)
+      end
+      wait
+    end
+
+    # Calls listener after every switches fetch; returns the undo.
+    def on_config(&listener)
+      @config_listeners << listener
+      -> { @config_listeners.delete(listener) }
+    end
+
+    # The dashboard's request for a fresh inventory ({id, at}), if any.
+    def inventory_refresh
+      on?("inventory") ? @inventory_refresh : nil
     end
 
     def flags

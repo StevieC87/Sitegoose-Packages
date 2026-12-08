@@ -166,6 +166,11 @@ test("manual refresh rereads the lockfile, acknowledges once, and retries failed
     assert.equal(sent[1].manager, "npm");
     await listener({ inventory_refresh: { id: "b".repeat(24), at: new Date(Date.now() - 180000).toISOString() } });
     assert.equal(sent.length, 2);
+    // A server clock a little behind ours still answers; far behind, not.
+    await listener({ inventory_refresh: { id: "c".repeat(24), at: new Date(Date.now() + 30000).toISOString() } });
+    assert.equal(sent.length, 3);
+    await listener({ inventory_refresh: { id: "d".repeat(24), at: new Date(Date.now() + 90000).toISOString() } });
+    assert.equal(sent.length, 3);
   } finally { inventory.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   assert.equal(listener, null);
 });

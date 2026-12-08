@@ -897,10 +897,11 @@ function createInventory(core, options = {}) {
     timer.unref?.();
   }
 
+  // Under two minutes old, allowing a minute for a server clock behind ours.
   const unsubscribe = core.onConfig?.(async ({ inventory_refresh: request }) => {
     const age = Date.now() - new Date(request?.at).getTime();
     if (!closed && core.isOn("inventory") && /^[a-f0-9]{24}$/.test(request?.id || "")
-      && age >= 0 && age < 120000 && request.id !== completedRefresh) {
+      && age > -60000 && age < 120000 && request.id !== completedRefresh) {
       await report(request.id);
     }
   });

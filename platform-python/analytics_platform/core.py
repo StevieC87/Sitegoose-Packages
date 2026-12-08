@@ -322,6 +322,8 @@ class Core:
         self._flags = {}
         self._maintenance = {"on": False}
         self._etag = ""
+        self._inventory_refresh = None
+        self._config_listeners = []
         self._loaded = []
         self._job = None
 
@@ -403,9 +405,30 @@ class Core:
                 self._flags = data.get("flags") if isinstance(data.get("flags"), dict) else {}
                 self._maintenance = data.get("maintenance") if isinstance(data.get("maintenance"), dict) else {"on": False}
                 self._headers = [(p[0], p[1]) for p in data.get("headers") or [] if safe_header(p)]
+                # The dashboard's Check now: a fresh inventory, wanted once.
+                refresh = data.get("inventory_refresh")
+                self._inventory_refresh = ({"id": refresh["id"], "at": refresh["at"]}
+                    if isinstance(refresh, dict) and isinstance(refresh.get("id"), str) and isinstance(refresh.get("at"), str)
+                    and re.fullmatch(r"[a-f0-9]{24}", refresh["id"]) else None)
                 self._etag = res.headers.get("etag", "")
-            return max(MIN_SYNC, int(data.get("sync") or RETRY))
-        return RETRY
+            wait = max(MIN_SYNC, int(data.get("sync") or RETRY))
+        else:
+            wait = RETRY
+        for listener in list(self._config_listeners):
+            try:
+                listener()
+            except Exception as error:
+                self.log("core", "config listener failed:", error)
+        return wait
+
+    def on_config(self, listener):
+        """Calls listener() after every switches fetch; returns the undo."""
+        self._config_listeners.append(listener)
+        return lambda: listener in self._config_listeners and self._config_listeners.remove(listener)
+
+    def inventory_refresh(self):
+        """The dashboard's request for a fresh inventory ({id, at}), if any."""
+        return self._inventory_refresh if self.is_on("inventory") else None
 
     def flags(self):
         return self._flags

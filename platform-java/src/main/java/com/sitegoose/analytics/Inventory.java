@@ -10,7 +10,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
@@ -33,7 +35,8 @@ import java.util.stream.Stream;
  * /events/inventory a minute after start and then once a day (the
  * collector's {@code every}), so the Security check can match them against
  * known security holes. Runs in a background thread, never in a request;
- * names and versions only.
+ * names and versions only. The dashboard's Check now asks for a list at
+ * once: the switches carry the request and the next report answers it.
  *
  * <p>Ecosystem {@code Maven}, named {@code groupId:artifactId} as OSV.dev
  * names them. Read from, in order: a CycloneDX SBOM (the {@code sbom}
@@ -62,6 +65,12 @@ final class Inventory {
     private final String sbom;
     private final ClassLoader loader;
     private final Periodic job;
+    /** Wakes the report early; the job's runNow. */
+    Runnable wake = () -> { };
+    // The Check now being answered, and the last one answered.
+    private final Object refreshLock = new Object();
+    private String wanted;
+    private String answered;
 
     Inventory(Core core, PlatformOptions.InventoryOptions options, String serverName, ClassLoader loader) {
         this.core = core;
@@ -70,6 +79,34 @@ final class Inventory {
         this.sbom = options == null ? null : options.sbom;
         this.loader = loader;
         this.job = core.valid ? core.every(this::report, FIRST) : null;
+        if (job != null) {
+            wake = job::runNow;
+            core.onConfig(this::onConfig);
+        }
+    }
+
+    /** A request under two minutes old (a minute's grace for a clock behind ours) and not answered yet wakes the report; a failed send is tried again on the next switches fetch. */
+    void onConfig() {
+        Core.InventoryRefresh request = core.inventoryRefresh();
+        if (request == null) {
+            return;
+        }
+        Duration age;
+        try {
+            age = Duration.between(Instant.parse(request.at), Instant.now());
+        } catch (DateTimeParseException error) {
+            return;
+        }
+        if (age.compareTo(Duration.ofMinutes(-1)) <= 0 || age.compareTo(Duration.ofMinutes(2)) >= 0) {
+            return;
+        }
+        synchronized (refreshLock) {
+            if (request.id.equals(answered) || request.id.equals(wanted)) {
+                return;
+            }
+            wanted = request.id;
+        }
+        wake.run();
     }
 
     static final int POM_MAX = 16 * 1024;
@@ -374,9 +411,16 @@ final class Inventory {
 
     /** What would be sent now (also used by tests). */
     Map<String, Object> body() {
+        return body(null);
+    }
+
+    Map<String, Object> body(String refreshId) {
         List<Map<String, Object>> packages = packages();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("site_id", core.siteId);
+        if (refreshId != null) {
+            body.put("refresh_id", refreshId);
+        }
         body.put("host", host);
         body.put("at", Instant.now().toString());
         Map<String, Object> runtime = new LinkedHashMap<>();
@@ -388,14 +432,24 @@ final class Inventory {
     }
 
     double report() {
+        String refreshId;
+        synchronized (refreshLock) {
+            refreshId = wanted;
+            wanted = null;
+        }
         if (!core.isOn("inventory")) {
             return RETRY_EVERY;
         }
-        Core.Response res = core.postBearer("inventory", "/events/inventory", body());
+        Core.Response res = core.postBearer("inventory", "/events/inventory", body(refreshId));
         if (res == null || !res.ok()) {
             return RETRY_EVERY;
         }
         Map<String, Object> answer = Json.map(res.json());
+        if (refreshId != null && !(answer != null && Boolean.FALSE.equals(answer.get("enabled")))) {
+            synchronized (refreshLock) {
+                answered = refreshId;
+            }
+        }
         long every = answer == null ? 0 : Json.whole(answer.get("every"), 0);
         return every > 0 ? Math.max(RETRY_EVERY, every) : EVERY;
     }

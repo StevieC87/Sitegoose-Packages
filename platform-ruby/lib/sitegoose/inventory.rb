@@ -5,12 +5,15 @@
 # minute after start and then once a day (the collector's `every`), so the
 # Security check can match them against known security holes (OSV's
 # "RubyGems" ecosystem). Runs in a background thread, never in a request;
-# names and versions only.
+# names and versions only. The dashboard's Check now asks for a list at
+# once: the switches carry the request and the next report answers it.
 #
 # Where the list comes from: the gems loaded in this process (Bundler's, so
 # what Gemfile.lock pins and the groups the app runs with), each marked
 # `direct` when the Gemfile asks for it by name. With no Bundler (a plain
 # `ruby app.rb`), Gemfile.lock next to the app is read instead.
+
+require "tmpdir"
 
 module SiteGoose
   class Inventory
@@ -96,13 +99,76 @@ module SiteGoose
       @root = root
       @host = SiteGoose.text(host.nil? ? SiteGoose.hostname : host).gsub(/[^A-Za-z0-9._-]/, "-")[0, 100]
       @host = "server" if @host.empty?
+      # The Check now being answered, and the last one answered.
+      @wanted = nil
+      @answered = nil
+      @refresh_lock = Mutex.new
       @job = core.valid? ? Periodic.new(FIRST) { report } : nil
+      @unsubscribe = @job && core.respond_to?(:on_config) ? core.on_config { on_config } : nil
     end
 
-    def body
+    # A request under two minutes old (a minute's grace for a clock behind
+    # ours) and not answered yet wakes the report; a failed send is tried
+    # again on the next switches fetch.
+    def on_config
+      request = @core.inventory_refresh
+      return if request.nil?
+
+      at = Time.iso8601(request["at"]).to_f
+      age = Time.now.to_f - at
+      return unless age > -60 && age < 120
+
+      @refresh_lock.synchronize do
+        return if [@answered, @wanted].include?(request["id"])
+
+        # Another process of this app (a Puma worker) has it.
+        unless claim(request["id"])
+          @answered = request["id"]
+          return
+        end
+        @wanted = request["id"]
+      end
+      @job.run_now
+    rescue ArgumentError
+      nil
+    end
+
+    def claim_path(refresh_id)
+      File.join(Dir.tmpdir, "sitegoose-refresh-#{@core.site_id}-#{@host}-#{refresh_id}")
+    end
+
+    # One process per machine and host answers a Check now: the first to
+    # create its file. Can't tell (no temp folder): answer anyway.
+    def claim(refresh_id)
+      path = claim_path(refresh_id)
+      begin
+        File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600, &:close)
+      rescue Errno::EEXIST
+        return false
+      rescue SystemCallError
+        return true
+      end
+      # Earlier requests' files: their two minutes are over.
+      Dir.glob(claim_path("*")).each do |old|
+        File.delete(old) unless old == path
+      rescue SystemCallError
+        nil
+      end
+      true
+    end
+
+    # A failed send gives the request back, for whichever process asks next.
+    def release(refresh_id)
+      File.delete(claim_path(refresh_id))
+    rescue SystemCallError
+      nil
+    end
+
+    def body(refresh_id = nil)
       packages = Inventory.installed_packages(@root)
       {
         "site_id" => @core.site_id,
+        **(refresh_id ? { "refresh_id" => refresh_id } : {}),
         "host" => @host,
         "at" => SiteGoose.iso_now,
         "runtime" => { "ruby" => RUBY_VERSION },
@@ -112,12 +178,27 @@ module SiteGoose
     end
 
     def report
-      return RETRY_EVERY unless @core.on?("inventory")
+      refresh_id = @refresh_lock.synchronize do
+        id = @wanted
+        @wanted = nil
+        id
+      end
+      unless @core.on?("inventory")
+        release(refresh_id) if refresh_id
+        return RETRY_EVERY
+      end
 
-      res = @core.request("inventory", "/events/inventory", auth: :bearer, body: body)
-      return RETRY_EVERY if res.nil? || !res.ok?
+      res = @core.request("inventory", "/events/inventory", auth: :bearer, body: body(refresh_id))
+      answer = res&.ok? ? res.json : nil
+      if refresh_id
+        if res&.ok? && !(answer.is_a?(Hash) && answer["enabled"] == false)
+          @refresh_lock.synchronize { @answered = refresh_id }
+        else
+          release(refresh_id)
+        end
+      end
+      return RETRY_EVERY unless res&.ok?
 
-      answer = res.json
       every = answer.is_a?(Hash) ? answer["every"] : nil
       every.is_a?(Integer) && every.positive? ? [RETRY_EVERY, every].max : EVERY
     end
@@ -125,6 +206,7 @@ module SiteGoose
     def flush; end
 
     def close
+      @unsubscribe&.call
       @job&.stop
     end
   end

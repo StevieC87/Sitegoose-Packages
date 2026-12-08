@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -30,13 +31,41 @@ internal sealed class Inventory
     private static readonly Regex HostChars = new("[^A-Za-z0-9._-]", RegexOptions.CultureInvariant);
 
     private readonly Core core;
+    // The Check now being answered, and the last one answered.
+    private readonly object refreshLock = new();
+    private string? wanted;
+    private string? answered;
 
     public Inventory(Core core, string? host = null, string? depsFile = null)
     {
         this.core = core;
         Host = CleanHost(host);
         DepsFile = depsFile;
-        if (core.Valid) core.Every(ReportAsync, First);
+        if (core.Valid)
+        {
+            Wake = core.Every(ReportAsync, First).RunNow;
+            core.OnConfig(OnConfig);
+        }
+    }
+
+    /// <summary>Wakes the report early; the job's RunNow.</summary>
+    internal Action Wake { get; set; } = () => { };
+
+    /// <summary>A request under two minutes old (a minute's grace for a clock
+    /// behind ours) and not answered yet wakes the report; a failed send is
+    /// tried again on the next switches fetch.</summary>
+    internal void OnConfig()
+    {
+        var request = core.CurrentInventoryRefresh;
+        if (request == null || !DateTimeOffset.TryParse(request.At, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)) return;
+        var age = DateTimeOffset.UtcNow - at;
+        if (age <= TimeSpan.FromMinutes(-1) || age >= TimeSpan.FromMinutes(2)) return;
+        lock (refreshLock)
+        {
+            if (request.Id == answered || request.Id == wanted) return;
+            wanted = request.Id;
+        }
+        Wake();
     }
 
     public string Host { get; }
@@ -175,10 +204,10 @@ internal sealed class Inventory
         return all.Values.OrderBy(p => ((string)p["name"]!).ToLowerInvariant(), StringComparer.Ordinal).ToList();
     }
 
-    internal Dictionary<string, object?> Body()
+    internal Dictionary<string, object?> Body(string? refreshId = null)
     {
         var packages = InstalledPackages();
-        return new Dictionary<string, object?>
+        var body = new Dictionary<string, object?>
         {
             ["site_id"] = core.SiteId,
             ["host"] = Host,
@@ -187,14 +216,27 @@ internal sealed class Inventory
             ["packages"] = packages.Take(MaxPackages).ToList(),
             ["truncated"] = packages.Count > MaxPackages,
         };
+        if (refreshId != null) body["refresh_id"] = refreshId;
+        return body;
     }
 
-    private async Task<double> ReportAsync()
+    internal async Task<double> ReportAsync()
     {
+        string? refreshId;
+        lock (refreshLock)
+        {
+            refreshId = wanted;
+            wanted = null;
+        }
         if (!core.IsOn("inventory")) return RetryEvery;
-        var res = await core.SendAsync("inventory", "/events/inventory", "POST", Body(), "bearer").ConfigureAwait(false);
+        var res = await core.SendAsync("inventory", "/events/inventory", "POST", Body(refreshId), "bearer").ConfigureAwait(false);
         if (res == null || !res.Ok) return RetryEvery;
-        var every = J.Prop(res.Json(), "every");
+        var answer = res.Json();
+        if (refreshId != null && J.Prop(answer, "enabled") is not { ValueKind: JsonValueKind.False })
+        {
+            lock (refreshLock) answered = refreshId;
+        }
+        var every = J.Prop(answer, "every");
         return J.IsNumber(every) && J.Int(every) > 0 ? Math.Max(RetryEvery, J.Int(every)) : Every;
     }
 }

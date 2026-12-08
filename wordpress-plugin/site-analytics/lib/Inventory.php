@@ -49,8 +49,11 @@ class Inventory
         return $this->state;
     }
 
+    // Merged into what's kept, so the next report's time and the last
+    // refresh answered don't overwrite each other.
     private function saveState(array $state)
     {
+        $state = $state + $this->state();
         if ($this->core->ensureDir()) {
             $this->core->writePhp('inventory.php', $state);
         }
@@ -66,6 +69,25 @@ class Inventory
             return false;
         }
         return time() >= (int) $state['next_at'];
+    }
+
+    // The dashboard's Check now (sdk/protocols/inventory.md): the request's id
+    // while it is under two minutes old (a minute's grace for a clock behind
+    // ours) and not yet answered. A failed send is tried again 30 seconds
+    // later, not on every request in between.
+    public function refreshWanted()
+    {
+        $request = $this->core->inventoryRefresh();
+        $at = $request ? strtotime($request['at']) : false;
+        if ($at === false || time() - $at <= -60 || time() - $at >= 120) {
+            return null;
+        }
+        $state = $this->state();
+        $last = isset($state['refresh']) && is_array($state['refresh']) ? $state['refresh'] : array();
+        if (isset($last['id']) && $last['id'] === $request['id'] && (!empty($last['done']) || time() - (int) $last['at'] < 30)) {
+            return null;
+        }
+        return $request['id'];
     }
 
     // ---- What to report -------------------------------------------------------
@@ -162,9 +184,9 @@ class Inventory
 
     // ---- Reporting ------------------------------------------------------------
 
-    // Reports now, one process at a time. Returns the packages reported (empty
-    // when it didn't run).
-    public function run()
+    // Reports now, one process at a time; $refreshId answers the dashboard's
+    // Check now. Returns the packages reported (empty when it didn't run).
+    public function run($refreshId = null)
     {
         if (!$this->core->configured() || !$this->core->ensureDir()) {
             return array();
@@ -172,6 +194,15 @@ class Inventory
         $lock = @fopen($this->core->dir() . '/inventory.lock', 'c');
         if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
             return array();
+        }
+        // Another PHP worker may have answered it since this one looked.
+        if ($refreshId) {
+            $this->state = null;
+            if ($this->refreshWanted() !== $refreshId) {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+                return array();
+            }
         }
         $packages = $this->packages();
         $runtime = array('php' => PHP_VERSION);
@@ -183,6 +214,7 @@ class Inventory
         $host = function_exists('gethostname') ? (string) gethostname() : '';
         $result = $this->core->http('POST', '/events/inventory', array(
             'site_id' => (string) $this->core->opt('site_id'),
+        ) + ($refreshId ? array('refresh_id' => (string) $refreshId) : array()) + array(
             'host' => preg_match('/^[A-Za-z0-9._-]{1,100}$/D', $host) ? $host : 'server',
             'at' => gmdate('Y-m-d\TH:i:s\Z'),
             'runtime' => $runtime,
@@ -190,11 +222,17 @@ class Inventory
             'truncated' => count($packages) > self::MAX_PACKAGES,
         ));
         $every = self::RETRY;
+        $answer = null;
         if ($result['status'] === 200) {
             $answer = json_decode($result['body'], true);
             $every = max(self::RETRY, is_array($answer) && isset($answer['every']) ? (int) $answer['every'] : self::EVERY);
         }
-        $this->saveState(array('next_at' => time() + $every));
+        $state = array('next_at' => time() + $every);
+        if ($refreshId) {
+            $done = $result['status'] === 200 && !(is_array($answer) && isset($answer['enabled']) && $answer['enabled'] === false);
+            $state['refresh'] = array('id' => (string) $refreshId, 'done' => $done, 'at' => time());
+        }
+        $this->saveState($state);
         flock($lock, LOCK_UN);
         fclose($lock);
         return $result['status'] === 200 ? $packages : array();

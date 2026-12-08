@@ -419,6 +419,13 @@ class Core
         return $this->isOn('headers') && isset($switches['headers']) && is_array($switches['headers']) ? $switches['headers'] : array();
     }
 
+    // The dashboard's request for a fresh inventory (id, at), if any.
+    public function inventoryRefresh()
+    {
+        $switches = $this->switches();
+        return $this->isOn('inventory') && !empty($switches['inventory_refresh']) ? $switches['inventory_refresh'] : null;
+    }
+
     public function switchesDue()
     {
         $switches = $this->switches();
@@ -458,6 +465,10 @@ class Core
                         $switches['headers'][] = array($pair[0], $pair[1]);
                     }
                 }
+                // The dashboard's Check now: a fresh inventory, wanted once.
+                $refresh = isset($data['inventory_refresh']) && is_array($data['inventory_refresh']) ? $data['inventory_refresh'] : array();
+                $switches['inventory_refresh'] = isset($refresh['id'], $refresh['at']) && is_string($refresh['id']) && is_string($refresh['at'])
+                    && preg_match('/^[a-f0-9]{24}\z/', $refresh['id']) ? array('id' => $refresh['id'], 'at' => $refresh['at']) : null;
                 $switches['etag'] = isset($res['headers']['etag']) ? $res['headers']['etag'] : '';
                 $switches['sync'] = max(self::MIN_SYNC, (int) (isset($data['sync']) ? $data['sync'] : self::RETRY));
             }

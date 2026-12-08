@@ -51,6 +51,8 @@ internal sealed class MaintenanceState
 
 /// <summary>Runs a job on the thread pool; the job returns the seconds until
 /// its next run. A job that throws runs again a minute later: it never dies.</summary>
+internal sealed record InventoryRefresh(string Id, string At);
+
 internal sealed class Periodic
 {
     private readonly Func<Task<double>> job;
@@ -143,6 +145,7 @@ internal sealed class Core
     public const string SessionHeader = "x-analytics-session";
 
     private static readonly Regex SiteIdPattern = new("^[a-fA-F0-9]{24}\\z", RegexOptions.CultureInvariant);
+    private static readonly Regex RefreshIdPattern = new("^[a-f0-9]{24}\\z", RegexOptions.CultureInvariant);
     /// <summary>The nine headers the dashboard can produce (expresscollect/Analytics/platform.js,
     /// headersOf), in any case. A list of what's allowed, not of what isn't: whoever got into our
     /// servers still couldn't make this app grant another site its users' data
@@ -164,6 +167,9 @@ internal sealed class Core
     private Dictionary<string, Flag> flags = new();
     private MaintenanceState maintenance = MaintenanceState.Off;
     private string etag = "";
+    // The dashboard's Check now (inventory.md), and who hears of each fetch.
+    private volatile InventoryRefresh? inventoryRefresh;
+    private readonly List<Action> configListeners = new();
     private List<string> loaded = new();
 
     public Core(string? siteId, string? secret, string? endpoint, bool debug = false, string? serverName = null, HttpMessageHandler? handler = null)
@@ -372,7 +378,40 @@ internal sealed class Core
         }
     }
 
+    /// <summary>Calls listener after every switches fetch.</summary>
+    internal void OnConfig(Action listener)
+    {
+        lock (configListeners) configListeners.Add(listener);
+    }
+
+    /// <summary>The dashboard's request for a fresh inventory, if any.</summary>
+    internal InventoryRefresh? CurrentInventoryRefresh => IsOn("inventory") ? inventoryRefresh : null;
+
     internal async Task<double> SyncSwitchesAsync()
+    {
+        try
+        {
+            return await FetchSwitchesAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            Action[] listeners;
+            lock (configListeners) listeners = configListeners.ToArray();
+            foreach (var listener in listeners)
+            {
+                try
+                {
+                    listener();
+                }
+                catch (Exception error)
+                {
+                    Log("core", "config listener failed: " + error.Message);
+                }
+            }
+        }
+    }
+
+    private async Task<double> FetchSwitchesAsync()
     {
         var extra = new Dictionary<string, string> { ["X-Platform-Modules"] = string.Join(",", loaded) };
         var app = CheckIn();
@@ -390,6 +429,11 @@ internal sealed class Core
                 maintenance = ParseMaintenance(J.Prop(data, "maintenance"));
                 headers = ParseHeaders(J.Prop(data, "headers"));
                 switches = next;
+                // The dashboard's Check now: a fresh inventory, wanted once.
+                var refresh = J.Prop(data, "inventory_refresh");
+                var id = J.Str(J.Prop(refresh, "id"));
+                var at = J.Str(J.Prop(refresh, "at"));
+                inventoryRefresh = id != null && at != null && RefreshIdPattern.IsMatch(id) ? new InventoryRefresh(id, at) : null;
                 etag = res.Headers.TryGetValue("etag", out var tag) ? tag : "";
             }
             return Math.Max(MinSync, J.Int(J.Prop(data, "sync"), Retry));

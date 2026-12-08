@@ -131,13 +131,19 @@ dashboard; ask again after `every` seconds.
 The Updates check can set `user_sites.inventory_refresh` with an opaque 24-hex
 `id` and server timestamp `at`. The authenticated platform config includes
 `inventory_refresh: { id, at }` (or null when inventory is disabled). This field
-participates in the config ETag. Node clients supporting this extension reread
-their production lockfile on the next config poll and include `refresh_id` in
-the inventory POST. The collector stores that acknowledgement per host.
+participates in the config ETag. Every server package (Node, PHP and so
+WordPress, Python, Ruby, .NET, Go and Java) rereads its packages on the next
+config poll and includes `refresh_id` in the inventory POST. The collector stores that acknowledgement per host.
+
+PHP has no background thread: it reads the config after a response, so it
+answers only once the site gets a request. It answers even with `manual` set
+(the WordPress plugin), because someone is waiting on the dashboard. A failed
+send is tried again 30 seconds later rather than on every request.
 
 A client handles each request once after successful delivery, retries failed
 delivery on subsequent config polls, and ignores requests older than two
-minutes. It must respect the inventory module switch. This does not install
+minutes. A request up to a minute in the future counts, since the server's
+clock may be behind ours. It must respect the inventory module switch. This does not install
 packages or restart the application; the lockfile still describes dependency
 versions, not proof of versions loaded in a running process.
 

@@ -796,6 +796,9 @@ class Platform
             $audit = isset($this->modules['audit']) ? $this->modules['audit'] : null;
             $inventory = isset($this->modules['inventory']) && !$this->modules['inventory']->manual() && $this->core->isOn('inventory')
                 ? $this->modules['inventory'] : null;
+            // The dashboard's Check now, from a 'manual' inventory too (the
+            // WordPress plugin's): someone is waiting on the page for it.
+            $listing = isset($this->modules['inventory']) && $this->core->isOn('inventory') ? $this->modules['inventory'] : null;
             $posture = isset($this->modules['posture']) && !$this->modules['posture']->manual() && $this->core->isOn('inventory')
                 ? $this->modules['posture'] : null;
             // Timed before anything below: what follows happens after the response.
@@ -820,7 +823,7 @@ class Platform
                 $errors->onShutdown();
             }
             $busy = ($errors && ($errors->pending() || $errors->due())) || ($analytics && ($analytics->pending() || $analytics->due())) || ($audit && ($audit->pending() || $audit->due())) || $this->core->switchesDue()
-                || ($performance && $performance->due()) || ($queries && $queries->due()) || ($queues && $queues->due()) || ($crawlers && $crawlers->due()) || ($resources && $resources->due()) || ($inventory && $inventory->due()) || ($posture && $posture->due());
+                || ($performance && $performance->due()) || ($queries && $queries->due()) || ($queues && $queues->due()) || ($crawlers && $crawlers->due()) || ($resources && $resources->due()) || ($inventory && $inventory->due()) || ($listing && $listing->refreshWanted()) || ($posture && $posture->due());
             // Closes the connection so everything below happens after the
             // response. LiteSpeed has its own name for it, and Apache's
             // mod_php has neither: there the visitor waits for the send,
@@ -861,8 +864,12 @@ class Platform
             if ($firewall) {
                 $firewall->afterResponse();
             }
-            // About once a day, after everything else.
-            if ($inventory && $inventory->due()) {
+            // Asked for on the dashboard (the switches just read may carry
+            // it), else about once a day, after everything else.
+            $refreshId = $listing ? $listing->refreshWanted() : null;
+            if ($refreshId) {
+                $listing->run($refreshId);
+            } elseif ($inventory && $inventory->due()) {
                 $inventory->run();
             }
             if ($posture && $posture->due()) {
