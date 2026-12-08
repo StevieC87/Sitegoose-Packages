@@ -12,14 +12,14 @@ Maven:
 <dependency>
   <groupId>com.sitegoose</groupId>
   <artifactId>sitegoose</artifactId>
-  <version>0.3.7</version>
+  <version>0.3.8</version>
 </dependency>
 ```
 
 Gradle:
 
 ```kotlin
-implementation("com.sitegoose:sitegoose:0.3.7")
+implementation("com.sitegoose:sitegoose:0.3.8")
 ```
 
 ## Spring Boot 3
