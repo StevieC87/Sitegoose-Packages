@@ -96,16 +96,22 @@ dashboard call an unsupported runtime a problem on a site that has no runtime.
   `org.springframework:spring-core`). `version` as the lock file or the
   software gives it, without a leading `v`: letters, digits and `.+_~:-`, so
   `1.2.3-SNAPSHOT`, `5.3.9.RELEASE` and `24.0.7+incompatible` are kept.
-- `manager`: optional, Node only: the tool whose lock file the `npm` rows
-  came from, `npm` (`package-lock.json`, `npm-shrinkwrap.json`), `pnpm`,
-  `yarn` or `bun`; left out with no lock file. The dashboard's fix lines then
-  read `pnpm add name@1.2.3` rather than `npm install name@1.2.3` (and npm's
-  when the servers with a package disagree). Anything else is dropped.
+- `manager`: optional: the tool whose lock file the rows came from. Node:
+  `npm` (`package-lock.json`, `npm-shrinkwrap.json`), `pnpm`, `yarn` or
+  `bun`. Python: `uv` (`uv.lock`), `poetry` (`poetry.lock`), `pipenv`
+  (`Pipfile.lock`), else `pip` with a `requirements.txt`. Left out with no
+  lock file. The dashboard's fix lines then read `pnpm add name@1.2.3` rather
+  than `npm install name@1.2.3`, or `uv add "name>=1.2.3"` (and
+  `uv lock --upgrade-package name` for a package one of the site's own pulled
+  in) rather than pip's; npm's or pip's when the servers with a package
+  disagree. Anything else is dropped.
 - `active`: WordPress only; inactive plugins still count (their files can
   still be reached), but say so.
 - `direct`: optional, `true` for a package the site asks for by name in its
   own manifest (`package.json` `dependencies`/`optionalDependencies`,
-  `composer.json` `require`, `requirements.txt`, the `Gemfile`, a `.csproj`
+  `composer.json` `require`, `requirements.txt` with its `-r` includes,
+  `pyproject.toml` `[project]` dependencies or Poetry's main group, the
+  `Pipfile`'s `[packages]`, the `Gemfile`, a `.csproj`
   `PackageReference`, a `pom.xml` dependency), as opposed to one pulled in
   as a dependency of those. On npm that is the one copy at the top of
   `node_modules`: an older copy nested under another package keeps its own

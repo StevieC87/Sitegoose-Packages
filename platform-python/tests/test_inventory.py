@@ -1,13 +1,16 @@
 """The dashboard's Check now: the switches carry {id, at}, the next report
 answers it with refresh_id, once, and only while it is under two minutes old."""
 import json
+import os
+import sys
 import tempfile
 import time
 import unittest
 from datetime import datetime, timezone
 
 from analytics_platform.core import Core, Response
-from analytics_platform.inventory import Inventory
+from analytics_platform import inventory as inventory_module
+from analytics_platform.inventory import Inventory, manager_of, manifest_names, requirements_names
 
 ID = "c" * 24
 
@@ -118,6 +121,78 @@ class CheckNowTest(unittest.TestCase):
     def test_the_daily_report_carries_no_refresh_id(self):
         self.inventory._report()
         self.assertNotIn("refresh_id", self.sent[-1])
+
+
+class ManifestTest(unittest.TestCase):
+    """`direct` from the app's own manifests, `manager` from its lock file."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.root = self.folder.name
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def write(self, name, text):
+        with open(os.path.join(self.root, name), "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def test_requirements_txt_with_includes_extras_markers_and_options(self):
+        self.write("requirements.txt", "\n".join([
+            "# the app", "Django[argon2]>=5.0  # web", "flask_login==0.6.3", "requests ; python_version >= '3.8'",
+            "-r more.txt", "-c constraints.txt", "--index-url https://example.invalid/simple",
+            "-e git+https://example.invalid/x.git#egg=Our_Lib", "https://example.invalid/pkg.whl", "./local-dir",
+            "gunicorn @ https://example.invalid/gunicorn.whl", "-r requirements.txt",
+        ]))
+        self.write("more.txt", "celery>=5\n")
+        self.write("constraints.txt", "urllib3<3\n")
+        self.assertEqual(requirements_names(os.path.join(self.root, "requirements.txt")),
+                         {"django", "flask-login", "requests", "celery", "our-lib", "gunicorn"})
+
+    @unittest.skipIf(sys.version_info < (3, 11), "tomllib is 3.11+")
+    def test_pyproject_and_pipfile_leave_development_groups_out(self):
+        self.write("pyproject.toml", "\n".join([
+            "[project]", 'dependencies = ["fastapi>=0.110", "uvicorn[standard]"]',
+            "[project.optional-dependencies]", 'redis = ["redis>=5"]',
+            "[tool.poetry.dependencies]", 'python = "^3.11"', 'SQLAlchemy = "^2.0"',
+            "[tool.poetry.group.dev.dependencies]", 'pytest = "^8"',
+            "[dependency-groups]", 'dev = ["ruff"]',
+        ]))
+        self.write("Pipfile", "[packages]\nhttpx = \"*\"\n[dev-packages]\nblack = \"*\"\n")
+        self.assertEqual(manifest_names(self.root), {"fastapi", "uvicorn", "redis", "sqlalchemy", "httpx"})
+
+    def test_no_manifest_marks_nothing(self):
+        self.assertEqual(manifest_names(self.root), set())
+
+    def test_the_lock_file_names_the_tool(self):
+        self.assertIsNone(manager_of(self.root))
+        self.write("requirements.txt", "flask\n")
+        self.assertEqual(manager_of(self.root), "pip")
+        self.write("poetry.lock", "")
+        self.assertEqual(manager_of(self.root), "poetry")
+        self.write("uv.lock", "")
+        self.assertEqual(manager_of(self.root), "uv")
+
+    def test_the_report_marks_the_apps_own_and_names_the_tool(self):
+        self.write("requirements.txt", "Flask\n")
+        self.write("uv.lock", "")
+        saved = inventory_module.installed_packages
+        inventory_module.installed_packages = lambda: [
+            {"ecosystem": "PyPI", "name": "flask", "version": "3.0.0"},
+            {"ecosystem": "PyPI", "name": "Werkzeug", "version": "3.0.1"}]
+        sent = []
+        core = Core("b" * 24, "secret", "https://example.invalid")
+        core.send = lambda module, path, **kw: sent.append(kw["body"]) or Response(200, {}, b"{}")
+        report = Inventory(core, host="web-1", root=self.root)
+        report.job.stop()
+        try:
+            report._report()
+        finally:
+            inventory_module.installed_packages = saved
+            report.close()
+        body = sent[-1]
+        self.assertEqual(body["manager"], "uv")
+        self.assertEqual([p.get("direct") for p in body["packages"]], [True, None])
 
 
 if __name__ == "__main__":
