@@ -7962,6 +7962,15 @@ Q_DOLLAR_TAG = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
 Q_PLACEHOLDER = r"(?:\?|\$[0-9]+|:[A-Za-z0-9_]+|@[A-Za-z0-9_]+)"
 Q_LIST = re.compile(r"\(%s*%s(?:%s*,%s*%s)*%s*\)" % (Q_S, Q_PLACEHOLDER, Q_S, Q_S, Q_PLACEHOLDER, Q_S))
 Q_ROWS = re.compile(r"\(\?\)(?:%s*,%s*\(\?\))+" % (Q_S, Q_S))
+# Where "..." may hold a value rather than a name (SQLite, Oracle, an unknown
+# database) it is kept only as a plain name, closed (queries.py says why).
+Q_VALUE_QUOTES = frozenset(("sqlite", "oracle", "other"))
+Q_QUOTED_NAME = re.compile(r'"[A-Za-z_][A-Za-z0-9_$#]{0,127}"')
+# A password or key written as a name, on any database: IDENTIFIED BY pw and
+# SQLCipher's PRAGMA key = "passphrase". ASCII flags, as queryText.js.
+Q_SECRET_NAME = r'("(?:[^"]|"")*"?|`(?:[^`]|``)*`?|[^%s;,()]+)' % re.escape(Q_SPACE)
+Q_IDENTIFIED = re.compile(r"(\bIDENTIFIED BY )" + Q_SECRET_NAME, re.I | re.A)
+Q_PRAGMA_KEY = re.compile(r"(\bPRAGMA (?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:HEX)?(?:RE)?KEY ?[=(] ?)" + Q_SECRET_NAME, re.I | re.A)
 Q_MONGO = re.compile(r"([^%s]+)(?: ([^%s]+))?(?: (.*))?\Z" % (re.escape(Q_SPACE), re.escape(Q_SPACE)), re.S)
 Q_INDEX_KEY = re.compile(r"(?:0|[1-9][0-9]*)\Z")
 Q_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
@@ -8046,8 +8055,11 @@ def _q_sql(sql, db, backslash_literal=None):
             last = "?"
         elif c == '"' or c == "`":
             end = _q_quote_end(sql, i, c, not literal)
-            out.append(sql[i:end])
-            last = sql[end - 1]
+            run = sql[i:end]
+            if c == '"' and db in Q_VALUE_QUOTES and not Q_QUOTED_NAME.fullmatch(run):
+                run = "?"
+            out.append(run)
+            last = run[-1]
             i = end
         elif c == "$" and prev not in Q_WORD and Q_DOLLAR_TAG.match(sql[i:i + 64]):
             tag = Q_DOLLAR_TAG.match(sql[i:i + 64]).group(0)
@@ -8073,7 +8085,8 @@ def _q_sql(sql, db, backslash_literal=None):
             out.append(c)
             last = c
             i += 1
-    return Q_ROWS.sub("(?)", Q_LIST.sub("(?)", "".join(out))).strip(Q_SPACE)
+    text = Q_PRAGMA_KEY.sub(r"\g<1>?", Q_IDENTIFIED.sub(r"\g<1>?", "".join(out)))
+    return Q_ROWS.sub("(?)", Q_LIST.sub("(?)", text)).strip(Q_SPACE)
 
 
 class _QObject(list):
