@@ -173,6 +173,7 @@ rarely the machine. Additive like the detail pass: the protocol stays `1`.
 | field | what it is | where it comes from (Linux) | scope |
 |---|---|---|---|
 | `proc_key` | a random key the process picks once at start, up to 32 characters | — | process |
+| `unit` | the system service the process runs in, as `app.service`; left out when it runs in none (a container, a login, another OS). Node 0.3.19, Python 0.3.15, PHP 0.3.15 (not from the command line), WordPress plugin 2.5.9, Ruby 0.3.11, Java 0.3.9, .NET 0.3.11, Go 0.4.8 | the `*.service` directly under `system.slice` in `/proc/self/cgroup`: the v2 `0::` line, else v1's `name=systemd`, else its `memory` line — the rule the agent names a unit by, so the dashboard can show the app and the agent's `unit` check of the same service as one | process |
 | `proc_uptime_s` | how long the reporting process has run | the runtime's own clock | process |
 | `limit_mem_mb` / `limit_mem_used_mb` | the reporter's memory cap, and what counts against it | cgroup v2 `memory.max`, `memory.current` less `memory.stat`'s `inactive_file`; v1 `memory.limit_in_bytes`, `memory.usage_in_bytes` less `total_inactive_file` | cgroup |
 | `limit_cpu_cores` | the reporter's CPU cap, in cores | v2 `cpu.max` (quota / period); v1 `cpu.cfs_quota_us` / `cpu.cfs_period_us` | cgroup |
@@ -333,8 +334,9 @@ Rules, each for a reason that cost something to learn:
 - `host_uptime_s`: machine uptime. A drop between two minutes is a reboot, which
   is worth seeing next to a latency spike.
 - The limits fields (see "Limits" above) sit on the row beside these, each as
-  optional as the rest. `proc_key` is the one string: up to 32 characters of
-  letters, digits, `-` and `_`; anything else is stored as `''`.
+  optional as the rest. `proc_key` and `unit` are the strings: `proc_key` up
+  to 32 characters of letters, digits, `-` and `_`, `unit` a unit name the
+  agent would accept ending in `.service`; anything else is stored as `''`.
 
 ### Hardware (server agent 0.13.0 on)
 

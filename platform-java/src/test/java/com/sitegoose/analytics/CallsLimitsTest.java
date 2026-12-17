@@ -399,6 +399,17 @@ class CallsLimitsTest {
     }
 
     @Test
+    void theSystemServiceIsNamedAsTheServerAgentNamesIt() {
+        assertEquals("app.service", Limits.systemdUnit("0::/system.slice/app.service\n"));
+        assertEquals("app.service", Limits.systemdUnit("12:memory:/system.slice/x.service\n1:name=systemd:/system.slice/app.service\n"));
+        assertEquals("app.service", Limits.systemdUnit("4:cpu,cpuacct:/\n12:memory:/system.slice/app.service\n"));
+        assertEquals("", Limits.systemdUnit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dev.service\n"));
+        assertEquals("", Limits.systemdUnit("0::/system.slice/docker-0123456789abcdef.scope\n"));
+        assertEquals("", Limits.systemdUnit("0::/\n"));
+        assertEquals("", Limits.systemdUnit(null));
+    }
+
+    @Test
     void cgroupsAreFound() {
         Map<String, String> container = new HashMap<>();
         container.put("/proc/self/cgroup", "0::/\n");

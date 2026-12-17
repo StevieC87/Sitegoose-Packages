@@ -84,6 +84,39 @@ final class Limits {
         }
     }
 
+    private static final Pattern UNIT_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9@._:\\\\-]{0,127}");
+
+    /**
+     * The system service this process runs in ("app.service"), or "": the
+     * "*.service" directly under system.slice, from the v2 line, else v1's
+     * name=systemd tree, else its memory tree. The server agent names a
+     * service it watches the same way, which is how the dashboard tells the
+     * app and that service are one (resources.md, "unit"). A login's own
+     * units sit under user.slice and a container in a .scope: neither is one.
+     */
+    static String systemdUnit(String text) {
+        String path = null;
+        for (String line : (text == null ? "" : text).split("\n")) {
+            String[] parts = line.trim().split(":", 3);
+            if (parts.length < 3) continue;
+            if (parts[0].equals("0") && parts[1].isEmpty()) {
+                path = parts[2];
+                break;
+            }
+            if (parts[1].equals("name=systemd") || (path == null && Arrays.asList(parts[1].split(",")).contains("memory"))) {
+                path = parts[2];
+            }
+        }
+        String unit = "";
+        String[] parts = (path == null ? "" : path).split("/", -1);
+        for (int i = 1; i < parts.length; i++) {
+            if (parts[i - 1].equals("system.slice") && parts[i].endsWith(".service") && UNIT_NAME.matcher(parts[i]).matches()) {
+                unit = parts[i];
+            }
+        }
+        return unit;
+    }
+
     /** /proc/self/cgroup: {v2 path, v1 memory path, v1 cpu path}, each null when not listed. */
     static String[] cgroupPaths(String text) {
         String[] out = new String[3];

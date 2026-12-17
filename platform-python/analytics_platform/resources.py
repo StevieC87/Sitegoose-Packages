@@ -417,6 +417,34 @@ def cgroup_paths(text):
     return out
 
 
+UNIT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._:\\-]{0,127}$")
+
+
+def systemd_unit(text):
+    """The system service this process runs in ("app.service"), or "": the
+    "*.service" directly under system.slice, from the v2 line, else v1's
+    name=systemd tree, else its memory tree. The server agent names a service
+    it watches the same way, which is how the dashboard tells the app and that
+    service are one (resources.md, "unit"). A login's own units sit under
+    user.slice and a container in a .scope, so neither gives a name."""
+    path = None
+    for line in str(text or "").splitlines():
+        parts = line.strip().split(":", 2)
+        if len(parts) < 3:
+            continue
+        if parts[0] == "0" and parts[1] == "":
+            path = parts[2]
+            break
+        if parts[1] == "name=systemd" or (path is None and "memory" in parts[1].split(",")):
+            path = parts[2]
+    unit = ""
+    parts = (path or "").split("/")
+    for i, part in enumerate(parts):
+        if part.endswith(".service") and UNIT_NAME.match(part) and i > 0 and parts[i - 1] == "system.slice":
+            unit = part
+    return unit
+
+
 def find_cgroup(read=read_text):
     """Where this process's cgroup files are, or None. Under the mount at the
     path /proc/self/cgroup names first, then the mount itself: in a container
@@ -634,6 +662,8 @@ class Resources:
         # This process among others of the same name (gunicorn and Celery
         # workers each send their own), so a read tells siblings from copies.
         self.proc_key = secrets.token_hex(6)
+        # The system service it runs in, if any; a process doesn't change services.
+        self.unit = systemd_unit(read_text("/proc/self/cgroup"))
         self.started = time.monotonic()
         if hasattr(os, "register_at_fork"):
             os.register_at_fork(after_in_child=self._forked)
@@ -692,6 +722,8 @@ class Resources:
         # The minute the interval started in, not the one it ended in.
         minute = datetime.fromtimestamp(int(self.last_at // 60) * 60, timezone.utc)
         row = {"minute": minute.isoformat().replace("+00:00", "Z"), "proc_key": self.proc_key}
+        if self.unit:
+            row["unit"] = self.unit
         shares = cpu_shares(self.last_cpu, cpu)
         rates = {}
         if self.last_disk and disk:

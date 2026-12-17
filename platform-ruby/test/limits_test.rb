@@ -23,6 +23,16 @@ class LimitsTest < Minitest::Test
     assert_nil L.find_cgroup(files({}))
   end
 
+  def test_the_system_service_is_named_as_the_server_agent_names_it
+    assert_equal "app.service", SiteGoose::Limits.systemd_unit("0::/system.slice/app.service\n")
+    assert_equal "app.service", SiteGoose::Limits.systemd_unit("12:memory:/system.slice/x.service\n1:name=systemd:/system.slice/app.service\n")
+    assert_equal "app.service", SiteGoose::Limits.systemd_unit("4:cpu,cpuacct:/\n12:memory:/system.slice/app.service\n")
+    assert_equal "", SiteGoose::Limits.systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dev.service\n")
+    assert_equal "", SiteGoose::Limits.systemd_unit("0::/system.slice/docker-0123456789abcdef.scope\n")
+    assert_equal "", SiteGoose::Limits.systemd_unit("0::/\n")
+    assert_equal "", SiteGoose::Limits.systemd_unit("")
+  end
+
   def test_a_hybrid_machine_with_no_v2_controllers_reads_its_limits_from_v1
     hybrid = files("/proc/self/cgroup" => "12:memory:/docker/abc\n4:cpu,cpuacct:/docker/abc\n0::/docker/abc\n",
                    "/sys/fs/cgroup/memory/memory.usage_in_bytes" => "1000\n",

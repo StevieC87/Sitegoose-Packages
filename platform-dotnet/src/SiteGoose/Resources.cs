@@ -76,6 +76,8 @@ internal sealed class Resources
         // on one machine), so a read can tell siblings from resent copies.
         ProcKey = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
         processStarted = DateTime.UtcNow;
+        // The system service it runs in, if any; a process doesn't change services.
+        unit = OperatingSystem.IsLinux() ? Limits.SystemdUnit(ReadText("/proc/self/cgroup")) : "";
         try
         {
             using var self = Process.GetCurrentProcess();
@@ -108,6 +110,7 @@ internal sealed class Resources
     public string ServerName { get; }
     public string Runtime => Core.Runtime;
     public string ProcKey { get; }
+    private readonly string unit;
 
     /// <summary>The performance module's peak of requests in progress (Platform wires it).</summary>
     internal Func<long?>? InflightPeak { get; set; }
@@ -661,6 +664,7 @@ internal sealed class Resources
         var uptime = HostUptime();
         if (uptime != null) row["host_uptime_s"] = uptime;
         row["proc_key"] = ProcKey;
+        if (unit.Length > 0) row["unit"] = unit;
         try
         {
             foreach (var pair in LimitsRow(row)) row[pair.Key] = pair.Value;
@@ -800,6 +804,7 @@ internal static class Limits
     private static readonly System.Globalization.CultureInfo Invariant = System.Globalization.CultureInfo.InvariantCulture;
     private static readonly Regex Pressure = new(@"^some\b[^\n]*\bavg60=([\d.]+)", RegexOptions.Multiline | RegexOptions.CultureInvariant);
     private static readonly Regex MaxOpenFiles = new(@"^Max open files\s+(\S+)", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+    private static readonly Regex UnitName = new(@"^[A-Za-z0-9][A-Za-z0-9@._:\\-]{0,127}\z", RegexOptions.CultureInvariant);
 
     internal static string Read(string path) => Resources.ReadText(path);
 
@@ -847,6 +852,35 @@ internal static class Limits
             if (controllers.Contains("cpu")) cpu = at;
         }
         return (v2, memory, cpu);
+    }
+
+    /// <summary>The system service this process runs in ("app.service"), or "":
+    /// the "*.service" directly under system.slice, from the v2 line, else v1's
+    /// name=systemd tree, else its memory tree. The server agent names a
+    /// service it watches the same way, which is how the dashboard tells the
+    /// app and that service are one (resources.md, "unit"). A login's own
+    /// units sit under user.slice and a container in a .scope: neither is one.</summary>
+    internal static string SystemdUnit(string? text)
+    {
+        string? path = null;
+        foreach (var line in (text ?? "").Split('\n'))
+        {
+            var parts = line.Trim().Split(':', 3);
+            if (parts.Length < 3) continue;
+            if (parts[0] == "0" && parts[1] == "")
+            {
+                path = parts[2];
+                break;
+            }
+            if (parts[1] == "name=systemd" || (path == null && parts[1].Split(',').Contains("memory"))) path = parts[2];
+        }
+        var unit = "";
+        var names = (path ?? "").Split('/');
+        for (var i = 1; i < names.Length; i++)
+        {
+            if (names[i - 1] == "system.slice" && names[i].EndsWith(".service", StringComparison.Ordinal) && UnitName.IsMatch(names[i])) unit = names[i];
+        }
+        return unit;
     }
 
     internal sealed class Cgroup

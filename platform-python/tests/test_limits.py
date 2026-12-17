@@ -45,6 +45,15 @@ class Cgroups(unittest.TestCase):
                          "/sys/fs/cgroup/system.slice/app.service/memory.current": "1000\n"})
         self.assertEqual(r.find_cgroup(service)["memory"], "/sys/fs/cgroup/system.slice/app.service")
 
+    def test_the_system_service_is_named_as_the_server_agent_names_it(self):
+        self.assertEqual(r.systemd_unit("0::/system.slice/app.service\n"), "app.service")
+        self.assertEqual(r.systemd_unit("12:memory:/system.slice/x.service\n1:name=systemd:/system.slice/app.service\n"), "app.service")
+        self.assertEqual(r.systemd_unit("4:cpu,cpuacct:/\n12:memory:/system.slice/app.service\n"), "app.service")
+        self.assertEqual(r.systemd_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dev.service\n"), "")
+        self.assertEqual(r.systemd_unit("0::/system.slice/docker-0123456789abcdef.scope\n"), "")
+        self.assertEqual(r.systemd_unit("0::/\n"), "")
+        self.assertEqual(r.systemd_unit(""), "")
+
     def test_a_hybrid_machine_with_no_v2_controllers_reads_its_limits_from_v1(self):
         hybrid = files({"/proc/self/cgroup": "12:memory:/docker/abc\n4:cpu,cpuacct:/docker/abc\n0::/docker/abc\n",
                         "/sys/fs/cgroup/memory/memory.usage_in_bytes": "5\n",

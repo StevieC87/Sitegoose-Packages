@@ -69,6 +69,33 @@ function cgroupPaths(text) {
   return out;
 }
 
+// The system service this process runs in ("app.service"), or "": the
+// "*.service" directly under system.slice, from the v2 line, else v1's
+// name=systemd tree, else its memory tree. The server agent names a service it
+// watches the same way, which is how the dashboard tells the app and that
+// service are one (resources.md, "unit"). A login's own units sit under
+// user.slice and a container in a .scope, so neither gives a name.
+const UNIT_NAME = /^[A-Za-z0-9][A-Za-z0-9@._:\\-]{0,127}$/;
+function systemdUnit(text) {
+  let path = null;
+  for (const line of String(text || "").split("\n")) {
+    const parts = line.trim().split(":");
+    if (parts.length < 3) continue;
+    const at = parts.slice(2).join(":");
+    if (parts[0] === "0" && parts[1] === "") {
+      path = at;
+      break;
+    }
+    if (parts[1] === "name=systemd" || (path === null && parts[1].split(",").includes("memory"))) path = at;
+  }
+  const parts = (path || "").split("/");
+  let unit = "";
+  parts.forEach((part, i) => {
+    if (part.endsWith(".service") && UNIT_NAME.test(part) && parts[i - 1] === "system.slice") unit = part;
+  });
+  return unit;
+}
+
 // Where this process's cgroup files are, or null. Under the mount at the path
 // /proc/self/cgroup names first, then the mount itself: in a container with
 // its own cgroup namespace the path is "/" and the mount is already the
@@ -264,6 +291,6 @@ function gcTimer() {
 }
 
 module.exports = {
-  cgroupPaths, findCgroup, cgroupReading, cgroupFields, countSince, pressureSome, pressureFields,
+  cgroupPaths, systemdUnit, findCgroup, cgroupReading, cgroupFields, countSince, pressureSome, pressureFields,
   listenOverflows, conntrackPct, fdLimit, openFiles, fileFields, heapFields, gcTimer,
 };

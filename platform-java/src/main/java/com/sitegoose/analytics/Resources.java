@@ -470,6 +470,8 @@ final class Resources {
     private Long lastGcMs;
     /** This process among others of the same name (several JVMs on one server_name): a read tells siblings from resent copies. */
     final String procKey;
+    /** The system service it runs in, or ""; a process doesn't change services. */
+    private final String unit;
     /** The most requests in progress at once since the last sample, from Server speed's timing; null until it has timed one. */
     private volatile java.util.function.Supplier<Long> inflightPeak = () -> null;
     private final Periodic sampler;
@@ -495,6 +497,7 @@ final class Resources {
             hex.append(String.format("%02x", b & 0xff));
         }
         this.procKey = hex.toString();
+        this.unit = Limits.systemdUnit(readText("/proc/self/cgroup"));
         if (!LINUX) {
             fromMxBean(new LinkedHashMap<>()); // the first CPU reading starts its interval
         }
@@ -515,6 +518,7 @@ final class Resources {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("minute", Instant.ofEpochSecond((long) (lastAt / 60) * 60).toString());
         row.put("proc_key", procKey);
+        if (!unit.isEmpty()) row.put("unit", unit);
         Map<String, Object> shares = cpuShares(lastCpu, cpu);
         Map<String, Object> rates = new LinkedHashMap<>();
         if (lastDisk != null && disk != null) {

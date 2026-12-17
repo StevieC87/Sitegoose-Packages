@@ -82,6 +82,34 @@ module SiteGoose
       out
     end
 
+    UNIT_NAME = /\A[A-Za-z0-9][A-Za-z0-9@._:\\-]{0,127}\z/.freeze
+
+    # The system service this process runs in ("app.service"), or "": the
+    # "*.service" directly under system.slice, from the v2 line, else v1's
+    # name=systemd tree, else its memory tree. The server agent names a
+    # service it watches the same way, which is how the dashboard tells the
+    # app and that service are one (resources.md, "unit"). A login's own units
+    # sit under user.slice and a container in a .scope: neither is one.
+    def systemd_unit(text)
+      path = nil
+      text.to_s.each_line do |line|
+        id, controllers, at = line.strip.split(":", 3)
+        next if at.nil?
+
+        if id == "0" && controllers.empty?
+          path = at
+          break
+        end
+        path = at if controllers == "name=systemd" || (path.nil? && controllers.split(",").include?("memory"))
+      end
+      parts = path.to_s.split("/")
+      unit = ""
+      parts.each_with_index do |part, i|
+        unit = part if i.positive? && parts[i - 1] == "system.slice" && part.end_with?(".service") && part.match?(UNIT_NAME)
+      end
+      unit
+    end
+
     # Where this process's cgroup files are, or nil. Under the mount at the
     # path /proc/self/cgroup names first, then the mount itself: in a
     # container with its own cgroup namespace the path is "/" and the mount
@@ -628,6 +656,8 @@ module SiteGoose
     # their own), so a read can tell siblings from resent copies.
     def new_process
       @proc_key = SecureRandom.hex(6)
+      # The system service it runs in, if any; a process doesn't change services.
+      @unit = Limits.systemd_unit(Resources.read_text("/proc/self/cgroup"))
       @started = SiteGoose.clock
     end
     private :new_process
@@ -702,6 +732,7 @@ module SiteGoose
       elapsed = at - @last_at
       # The minute the interval started in, not the one it ended in.
       row = { "minute" => Time.at((@last_at.to_i / 60) * 60).utc.iso8601(3), "proc_key" => @proc_key }
+      row["unit"] = @unit unless @unit.to_s.empty?
       shares = Resources.cpu_shares(@last_cpu, cpu)
       rates = {}
       if @last_disk && disk

@@ -460,6 +460,39 @@ class Resources
         return $out;
     }
 
+    // The system service this process runs in ("php8.3-fpm.service"), or "":
+    // the "*.service" directly under system.slice, from the v2 line, else
+    // v1's name=systemd tree, else its memory tree. The server agent names a
+    // service it watches the same way, which is how the dashboard tells the
+    // app and that service are one (resources.md, "unit"). A login's own
+    // units sit under user.slice and a container in a .scope: neither is one.
+    public static function systemdUnit($text)
+    {
+        $path = null;
+        foreach (explode("\n", (string) $text) as $line) {
+            $parts = explode(':', trim($line), 3);
+            if (count($parts) < 3) {
+                continue;
+            }
+            if ($parts[0] === '0' && $parts[1] === '') {
+                $path = $parts[2];
+                break;
+            }
+            if ($parts[1] === 'name=systemd' || ($path === null && in_array('memory', explode(',', $parts[1]), true))) {
+                $path = $parts[2];
+            }
+        }
+        $unit = '';
+        $parts = explode('/', (string) $path);
+        foreach ($parts as $i => $part) {
+            if ($i > 0 && $parts[$i - 1] === 'system.slice' && substr($part, -8) === '.service'
+                && preg_match('/^[A-Za-z0-9][A-Za-z0-9@._:\\\\-]{0,127}\z/', $part)) {
+                $unit = $part;
+            }
+        }
+        return $unit;
+    }
+
     // Where this process's cgroup files are, or null. Under the mount at the
     // path /proc/self/cgroup names first, then the mount itself: in a
     // container with its own cgroup namespace the path is "/" and the mount
@@ -840,6 +873,12 @@ class Resources
         // The minute the interval started in, not the one it ended in.
         $minute = $since !== null ? $since : $now;
         $row = array('minute' => gmdate('Y-m-d\TH:i:s\Z', (int) (floor($minute / 60) * 60)));
+        // Only from a request: a command-line run (cron) sits in cron's own
+        // service, not the web server's or FPM's the site runs in.
+        $unit = PHP_SAPI === 'cli' ? '' : self::systemdUnit(self::readText('/proc/self/cgroup'));
+        if ($unit !== '') {
+            $row['unit'] = $unit;
+        }
         $elapsed = $since === null ? null : $now - $since;
         $percent = self::cpuPercent($previous, $cpu);
         // Left out after a long gap: the average would cover far more than the

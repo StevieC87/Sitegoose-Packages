@@ -408,6 +408,18 @@ namespace SiteGoose.Tests
         private static Func<string, string> Files(Dictionary<string, string> files) => path => files.TryGetValue(path, out var text) ? text : "";
 
         [Fact]
+        public void TheSystemServiceIsNamedAsTheServerAgentNamesIt()
+        {
+            Assert.Equal("app.service", Limits.SystemdUnit("0::/system.slice/app.service\n"));
+            Assert.Equal("app.service", Limits.SystemdUnit("12:memory:/system.slice/x.service\n1:name=systemd:/system.slice/app.service\n"));
+            Assert.Equal("app.service", Limits.SystemdUnit("4:cpu,cpuacct:/\n12:memory:/system.slice/app.service\n"));
+            Assert.Equal("", Limits.SystemdUnit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dev.service\n"));
+            Assert.Equal("", Limits.SystemdUnit("0::/system.slice/docker-0123456789abcdef.scope\n"));
+            Assert.Equal("", Limits.SystemdUnit("0::/\n"));
+            Assert.Equal("", Limits.SystemdUnit(null));
+        }
+
+        [Fact]
         public void CgroupV2InAContainer()
         {
             var files = new Dictionary<string, string>

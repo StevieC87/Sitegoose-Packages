@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.14"
+VERSION = "0.3.15"
 TIMEOUT = 5
 MIN_SYNC = 30
 RETRY = 60

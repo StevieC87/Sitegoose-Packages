@@ -309,6 +309,8 @@ function createResources(core, options = {}) {
   // This process among others of the same name: cluster or worker processes
   // each send their own, so a read can tell siblings from resent copies.
   const procKey = crypto.randomBytes(6).toString("hex");
+  // The system service it runs in, if any; a process doesn't change services.
+  const unit = limits.systemdUnit(read("/proc/self/cgroup"));
   let lastAt = Date.now();
   let every = EVERY_S;
   let sampleTimer = null;
@@ -338,6 +340,7 @@ function createResources(core, options = {}) {
     const net = netCounters(read("/proc/net/dev"));
     // The minute the interval started in, not the one it ended in.
     const row = { minute: new Date(Math.floor(lastAt / 60000) * 60000).toISOString(), proc_key: procKey };
+    if (unit) row.unit = unit;
     lastCpu = cpu;
     lastAt = at;
     if (percent !== null && elapsed >= MIN_CPU_MS) row.cpu_pct = percent;

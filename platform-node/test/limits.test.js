@@ -25,6 +25,16 @@ test("a v2 container is found at the mount itself, a host service under its path
   assert.equal(limits.findCgroup(service).memory, "/sys/fs/cgroup/system.slice/app.service");
 });
 
+test("the system service is named as the server agent names it, and nothing else is one", () => {
+  assert.equal(limits.systemdUnit("0::/system.slice/app.service\n"), "app.service");
+  assert.equal(limits.systemdUnit("12:memory:/system.slice/x.service\n1:name=systemd:/system.slice/app.service\n"), "app.service");
+  assert.equal(limits.systemdUnit("4:cpu,cpuacct:/\n12:memory:/system.slice/app.service\n"), "app.service");
+  assert.equal(limits.systemdUnit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/dev.service\n"), "");
+  assert.equal(limits.systemdUnit("0::/system.slice/docker-0123456789abcdef.scope\n"), "");
+  assert.equal(limits.systemdUnit("0::/\n"), "");
+  assert.equal(limits.systemdUnit(""), "");
+});
+
 test("a hybrid machine with no v2 controllers reads its limits from v1", () => {
   const hybrid = files({
     "/proc/self/cgroup": "12:memory:/docker/abc\n4:cpu,cpuacct:/docker/abc\n0::/docker/abc\n",

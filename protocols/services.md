@@ -100,6 +100,12 @@ out, never sent as 0.
 | `oom_kills` | Processes in it killed for memory since the last report: the change in `memory.events` `oom_kill` (v1 `memory.oom_control`). A counter that went down was reset and sends nothing. |
 | `container_id` | The first 12 characters of the container's ID (the collector keeps no more): an app inside the container has that as its default host name, which is how its own report (`resources.md`, "Limits") and this one are told to be about the same container. |
 
+A `unit` check's row also keeps its `target`, the unit's full name
+(`worker.service`), as `unit`: an app's resources row names the unit it runs in
+the same way (`resources.md`, `unit`), which is how the two are told to be about
+the same service. The check's `name` can't be used: it is whatever the
+configuration calls it.
+
 Where the cgroup is: v2 is one tree, a unit at `system.slice/<unit>`, a
 container at `system.slice/docker-<id>.scope` (Docker's systemd driver) or
 `docker/<id>` (its cgroupfs driver); Podman at `machine.slice/libpod-<id>.scope`
