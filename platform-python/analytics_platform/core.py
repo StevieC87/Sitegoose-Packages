@@ -193,6 +193,22 @@ def _stop_all():
 atexit.register(_stop_all)
 
 
+# The longest one wait may be: a wait from a broken answer (1e12 seconds)
+# would raise in Event.wait and end the job's thread for good.
+MAX_WAIT = 7 * 24 * 3600
+
+
+# A redirect isn't followed, as in Core.php: urllib would carry the
+# Authorization header (the site secret) to wherever it points, http:// too.
+# Any 3xx comes back as an HTTPError, a failed send like any other.
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect())
+
+
 class Periodic:
     """Runs job() in a daemon thread; job returns the seconds until its next run."""
 
@@ -231,7 +247,10 @@ class Periodic:
     def _run(self):
         wait = self.first
         while not self.stopped.is_set():
-            self.wake.wait(wait)
+            try:
+                self.wake.wait(min(max(float(wait), 0.0), MAX_WAIT))
+            except (TypeError, ValueError):
+                self.wake.wait(RETRY)
             self.wake.clear()
             if self.stopped.is_set():
                 return
@@ -360,7 +379,7 @@ class Core:
         all_headers.update(headers or {})
         request = urllib.request.Request(self.endpoint + path, data=data, headers=all_headers, method=method)
         try:
-            with _no_fork_meanwhile(), urllib.request.urlopen(request, timeout=wait) as res:
+            with _no_fork_meanwhile(), _opener.open(request, timeout=wait) as res:
                 return Response(res.status, {k.lower(): v for k, v in res.headers.items()}, res.read())
         except urllib.error.HTTPError as error:
             if error.code != 304:

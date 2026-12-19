@@ -301,3 +301,17 @@ test("inodes ride along with the mount, and are left out when unknown", () => {
   const without = diskRows(["/"], () => ({ bsize: 4096, blocks: 1024 * 1024, bfree: 300 * 1024, bavail: 256 * 1024, files: 0, ffree: 0 }));
   assert.equal("inodes_total" in without[0], false);
 });
+
+test("a broken answer can't set the report interval past an hour", async (t) => {
+  const core = fakeCore({ ok: true, status: 202, body: { v: 1, enabled: true, every: 1e12, stored: 1 } });
+  const delays = [];
+  t.mock.method(globalThis, "setTimeout", (fn, ms) => { delays.push(ms); return { unref() {} }; });
+  const resources = createResources(core, { serverName: "web-1" });
+  resources.sample();
+  await resources.report(); // takes the answer's interval
+  resources.sample();
+  await resources.report(); // waits by it
+  assert.equal(delays.at(-1), 60 * 60 * 1000);
+  t.mock.restoreAll();
+  resources.close();
+});

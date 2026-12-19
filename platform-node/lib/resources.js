@@ -28,6 +28,7 @@ const SAMPLE_MS = 60 * 1000;
 const MIN_CPU_MS = 1000;
 const EVERY_S = 5 * 60;
 const RETRY_S = 60;
+const MAX_EVERY_S = 60 * 60;
 // About 8 hours of samples: enough to ride out a collector outage, bounded so
 // a long one can't grow in memory.
 const MAX_ROWS = 500;
@@ -425,7 +426,9 @@ function createResources(core, options = {}) {
     if (!res) return false;
     if (res.ok) {
       const data = await res.json().catch(() => null);
-      if (Number(data?.every) > 0) every = Math.max(RETRY_S, Number(data.every));
+      // An hour at most: the collector asks for minutes, and a delay past
+      // setTimeout's 24.8 days fires at once, every millisecond after.
+      if (Number(data?.every) > 0) every = Math.min(MAX_EVERY_S, Math.max(RETRY_S, Number(data.every)));
       if (data?.enabled === false) log("server resources are off in the dashboard (Security → Server package)");
       for (const minute of batch) rows.delete(minute);
       return true;

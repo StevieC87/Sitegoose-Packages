@@ -24,3 +24,14 @@ test("the switches request says which service is asking, and that it runs", asyn
   // Any name is plain ASCII in the header.
   assert.match(seen[0]["x-platform-app"], /^[\x20-\x7e]+$/);
 });
+
+test("a redirect from the collector isn't followed: the secret would go with it", async (t) => {
+  const inits = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    inits.push(init);
+    return new Response(null, { status: 304 });
+  });
+  const core = createCore({ siteId: "a".repeat(24), secret: "s", endpoint: "http://collector", serverName: "web" });
+  await core.send("resources", "/events/resources", { auth: "bearer", body: {} });
+  assert.equal(inits[0].redirect, "manual");
+});

@@ -115,6 +115,9 @@ function createCore(options) {
           ...headers,
         },
         body: payload,
+        // Not followed, as in Core.php: the secret mustn't go wherever a
+        // redirect points, http:// included. A 3xx is a failed send.
+        redirect: "manual",
         signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(wait) : undefined,
       });
       if (!res.ok && res.status !== 304) log(module, `collector answered ${res.status} to ${path}`);

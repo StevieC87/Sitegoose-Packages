@@ -34,6 +34,7 @@ from .core import Periodic
 SAMPLE_EVERY = 60
 EVERY = 5 * 60
 RETRY_EVERY = 60
+MAX_EVERY = 60 * 60
 OFF_EVERY = 600
 # About 8 hours of samples: enough to ride out a collector outage, bounded so
 # a long one can't grow in memory.
@@ -797,7 +798,9 @@ class Resources:
             answer = {}
         if isinstance(answer, dict):
             if int(answer.get("every") or 0) > 0:
-                self.every = max(RETRY_EVERY, int(answer["every"]))
+                # An hour at most: the collector asks for minutes, and a broken
+                # answer mustn't stop the reports for good.
+                self.every = min(MAX_EVERY, max(RETRY_EVERY, int(answer["every"])))
             self.enabled = answer.get("enabled") is not False
         self._drop(minutes)
         return True
