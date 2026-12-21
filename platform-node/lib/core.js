@@ -13,7 +13,7 @@
 // built-ins, so os is asked for at run time, never required.
 "use strict";
 
-const VERSION = "0.3.13";
+const VERSION = "0.3.20";
 const TIMEOUT_MS = 5000;
 // At shutdown (close(), and an uncaught exception's exit) everything waiting
 // gets one overall deadline, so the package never outlasts a container's or
