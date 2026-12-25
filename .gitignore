@@ -12,3 +12,7 @@ node_modules/
 # Security scan output and editor history, never source
 CLAUDE-SECURITY-*/
 .history/
+
+# The app packages
+.build/
+.swiftpm/

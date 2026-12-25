@@ -1,0 +1,52 @@
+plugins {
+    id "com.android.library" version "8.13.0"
+    id "maven-publish"
+    id "signing"
+}
+
+group = "com.sitegoose"
+version = "0.1.0"
+
+android {
+    namespace = "com.sitegoose.android"
+    compileSdk = 36
+    defaultConfig { minSdk = 21 }
+    // Java 8, so every app can use it.
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+    publishing { singleVariant("release") { withSourcesJar(); withJavadocJar() } }
+}
+
+// The package itself has none. Android's JSON classes are empty shells off a
+// phone, so the tests bring the real ones.
+dependencies {
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "org.json:json:20250517"
+}
+
+publishing {
+    publications {
+        release(MavenPublication) {
+            artifactId = "sitegoose-android"
+            afterEvaluate { from components.release }
+            pom {
+                name = "SiteGoose for Android"
+                description = "Screens, events, purchases and errors from your Android app, in your SiteGoose dashboard next to your website."
+                url = "https://sitegoose.com"
+                licenses { license { name = "MIT"; url = "https://opensource.org/licenses/MIT" } }
+                developers { developer { id = "sitegoose"; name = "SiteGoose" } }
+                scm { url = "https://github.com/StevieC87/Sitegoose-Packages" }
+            }
+        }
+    }
+    // Maven Central takes a zip of this folder.
+    repositories { maven { name = "bundle"; url = layout.buildDirectory.dir("bundle") } }
+}
+
+signing {
+    required = false
+    useGpgCmd()
+    if (project.hasProperty("sign")) sign publishing.publications.release
+}

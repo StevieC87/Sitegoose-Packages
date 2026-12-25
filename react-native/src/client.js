@@ -1,7 +1,10 @@
-// The whole client, with nothing from React Native in it: index.js hands it
-// the phone's details, so it can be tested in plain Node. The wire format is
-// sdk/protocols/app.md; sdk/flutter/lib/src/client.dart is the same client in
-// Dart, so a rule changed here changes there.
+// The whole client, with nothing from React Native or Capacitor in it: index.js
+// hands it the phone's details, so it can be tested in plain Node. The wire
+// format is sdk/protocols/app.md.
+//
+// Change it in sdk/react-native, then `npm run sync` in sdk/capacitor, which
+// carries a copy (its test fails when they differ). sdk/flutter/lib/src/client.dart
+// is the same client in Dart, so a rule changed here changes there.
 
 const BATCH = 50;
 const QUEUE_MAX = 1000;

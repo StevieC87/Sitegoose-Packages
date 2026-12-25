@@ -1,7 +1,8 @@
 # Mobile app protocol (v1)
 
 How an iPhone or Android app's screens, events, errors and time on screen reach
-the dashboard. Two packages speak it: `react-native/` and `flutter/`. The
+the dashboard. Five packages speak it: `react-native/`, `capacitor/`, `flutter/`,
+`android/` (Kotlin and Java) and `ios/` (Swift and Objective-C). The
 collector side is `expresscollect/Analytics/apps/` (`model.js` checks a batch,
 `collect.js` stores it); what the dashboard does with it is in
 `backend/docs/APPS.md`.
