@@ -1,7 +1,7 @@
 {
   "name": "analytics-report-packages",
   "version": "0.1.2",
-  "description": "Reports your project's packages to your analytics dashboard once per build, so Security → Updates can tell you which have a newer release.",
+  "description": "Reports your project's packages to your SiteGoose dashboard once per build, so Security → Updates can tell you which have a newer release.",
   "author": "steviec87",
   "license": "MIT",
   "keywords": [

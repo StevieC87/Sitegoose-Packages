@@ -1,8 +1,14 @@
 # sitegoose (Ruby)
 
-One package for your Ruby server, run from your analytics dashboard: a
-**firewall**, **error monitoring** and **server analytics** (payments,
-sign-ups, leads). Rails, Sinatra and any Rack app, with Sidekiq jobs. Only
+Drop-in **error monitoring**, **firewall** and **server analytics** (payments,
+sign-ups, leads) for your Ruby server.
+
+It reports to your [SiteGoose](https://sitegoose.com) dashboard, next to your visitor
+analytics, uptime and page speed. You need an account:
+[free for 3 sites](https://sitegoose.com/pricing), no card.
+See what it does for [Rails](https://sitegoose.com/integrations/rails).
+
+Rails, Sinatra and any Rack app, with Sidekiq jobs. Only
 the standard library and `rack`; Ruby 3.0 or later.
 
 ```ruby

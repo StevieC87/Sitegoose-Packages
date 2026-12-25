@@ -1,7 +1,7 @@
 {
   "name": "analytics-server-errors",
   "version": "0.1.0",
-  "description": "Send your Node server's errors to the analytics Errors report.",
+  "description": "Send your Node server's errors to your SiteGoose dashboard, next to the browser's.",
   "main": "index.js",
   "types": "index.d.ts",
   "files": ["index.js", "index.d.ts", "README.md"],

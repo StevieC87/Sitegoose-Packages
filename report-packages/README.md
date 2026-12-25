@@ -1,6 +1,6 @@
 # analytics-report-packages
 
-Reports your project's packages to your analytics dashboard once per build, so
+Reports your project's packages to your [SiteGoose](https://sitegoose.com) dashboard once per build, so
 **Health → Updates** can tell you which ones have a newer release.
 
 For any JavaScript front end with a lock file:

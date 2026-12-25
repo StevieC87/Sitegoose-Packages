@@ -11,7 +11,7 @@ Security = "https://sitegoose.com/security"
 [project]
 name = "analytics-platform"
 version = "0.3.16"
-description = "Firewall, error monitoring and server analytics for your Python server, run from your analytics dashboard."
+description = "Firewall, error monitoring and server analytics for your Python server, run from your SiteGoose dashboard."
 readme = "README.md"
 requires-python = ">=3.8"
 license = "MIT"

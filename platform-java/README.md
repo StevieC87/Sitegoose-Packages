@@ -1,8 +1,14 @@
 # SiteGoose (Java)
 
-One package for your Java server, run from your analytics dashboard: a
-**firewall**, **error monitoring** and **server analytics** (payments,
-sign-ups, leads). Spring Boot 3, and any servlet container: Tomcat, Jetty,
+Drop-in **error monitoring**, **firewall** and **server analytics** (payments,
+sign-ups, leads) for your Java server.
+
+It reports to your [SiteGoose](https://sitegoose.com) dashboard, next to your visitor
+analytics, uptime and page speed. You need an account:
+[free for 3 sites](https://sitegoose.com/pricing), no card.
+See what it does for [Spring Boot](https://sitegoose.com/integrations/spring-boot).
+
+Spring Boot 3, and any servlet container: Tomcat, Jetty,
 Undertow, WildFly, Payara. Nothing at runtime but the JDK; Java 11 or later
 (the Spring Boot starter needs 17, as Spring Boot 3 does).
 

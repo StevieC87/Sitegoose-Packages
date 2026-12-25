@@ -1,8 +1,14 @@
 # analytics-platform (Python)
 
-One package for your Python server, run from your analytics dashboard: a
-**firewall**, **error monitoring** and **server analytics** (payments,
-sign-ups, leads). Django, Flask, FastAPI and any WSGI or ASGI app. No
+Drop-in **error monitoring**, **firewall** and **server analytics** (payments,
+sign-ups, leads) for your Python server.
+
+It reports to your [SiteGoose](https://sitegoose.com) dashboard, next to your visitor
+analytics, uptime and page speed. You need an account:
+[free for 3 sites](https://sitegoose.com/pricing), no card.
+See what it does for [Django](https://sitegoose.com/integrations/django), [Flask](https://sitegoose.com/integrations/flask) and [FastAPI](https://sitegoose.com/integrations/fastapi).
+
+Django, Flask, FastAPI and any WSGI or ASGI app. No
 dependencies; Python 3.8 or later.
 
 ```bash

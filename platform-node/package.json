@@ -1,7 +1,7 @@
 {
   "name": "analytics-platform",
   "version": "0.3.20",
-  "description": "Firewall, error monitoring and server analytics for your Node server, run from your analytics dashboard.",
+  "description": "Firewall, error monitoring and server analytics for your Node server, run from your SiteGoose dashboard.",
   "author": "steviec87",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/StevieC87/Sitegoose-Packages.git", "directory": "platform-node" },

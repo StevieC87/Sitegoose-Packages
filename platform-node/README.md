@@ -1,8 +1,14 @@
 # analytics-platform
 
-One package for your Node server, run from your analytics dashboard: a
-**firewall**, **error monitoring** and **server analytics** (payments,
-sign-ups, leads). Turn modules on or off; the ones you turn off aren't loaded.
+Drop-in **error monitoring**, **firewall** and **server analytics** (payments,
+sign-ups, leads) for your Node server.
+
+It reports to your [SiteGoose](https://sitegoose.com) dashboard, next to your visitor
+analytics, uptime and page speed. You need an account:
+[free for 3 sites](https://sitegoose.com/pricing), no card.
+See what it does for [Express](https://sitegoose.com/integrations/express) and [Next.js](https://sitegoose.com/integrations/nextjs).
+
+Turn modules on or off; the ones you turn off aren't loaded.
 No dependencies; Node 18 or later.
 
 ```bash

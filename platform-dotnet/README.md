@@ -1,7 +1,14 @@
 # SiteGoose (.NET)
 
-Firewall, error monitoring and server analytics for your ASP.NET Core server,
-run from your analytics dashboard. ASP.NET Core 8 (and 6), minimal APIs, MVC
+Drop-in **error monitoring**, **firewall** and **server analytics** (payments,
+sign-ups, leads) for your ASP.NET Core server.
+
+It reports to your [SiteGoose](https://sitegoose.com) dashboard, next to your visitor
+analytics, uptime and page speed. You need an account:
+[free for 3 sites](https://sitegoose.com/pricing), no card.
+See what it does for [ASP.NET Core](https://sitegoose.com/integrations/aspnet-core).
+
+ASP.NET Core 8 (and 6), minimal APIs, MVC
 and Razor Pages. No dependencies beyond the ASP.NET Core shared framework.
 
 ```sh

@@ -1,7 +1,10 @@
 # analytics-server-errors
 
-Sends your Node server's errors to the analytics **Errors** report, next to the
-errors your visitors hit in the browser. No dependencies; Node 18 or later.
+Error monitoring for your Node server: its errors land next to the ones your
+visitors hit in the browser, in your [SiteGoose](https://sitegoose.com/error-tracking) dashboard.
+You need an account: [free for 3 sites](https://sitegoose.com/pricing), no card.
+
+No dependencies; Node 18 or later.
 
 ```bash
 npm install analytics-server-errors
