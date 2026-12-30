@@ -153,6 +153,8 @@ A server unheard from for 30 days expires (TTL on `at`).
 
 - `ok`: up. Not `ok`: red, "Not answering" for `tcp` and `http`, "Stopped"
   otherwise, with `detail` and how long.
+- A `container` whose `detail` is Docker's `Up … (unhealthy)`: "Unhealthy"
+  (yellow), since it runs. Counted as up, and alerted more mildly.
 - The light is whether the service runs, nothing else: no error count or
   security finding changes it.
 - No report for 3 minutes: "Late" (yellow), since that is the agent, not the

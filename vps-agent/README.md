@@ -703,7 +703,7 @@ MongoDB, RabbitMQ, ClickHouse, nginx, Apache, Caddy...) and every **Docker
 container**. A found one is shown while it runs or is set to start at boot,
 and stays red for a week after it stops, even across a restart of the agent.
 One removed altogether (uninstalled, or the container taken down) was removed
-on purpose and goes at once. A container that reports itself unhealthy is red.
+on purpose and goes at once. A container that reports itself unhealthy is amber: it runs, but fails its health check.
 
 **Podman** and **Kubernetes** containers are found too (0.7.5). Podman's, root's
 and each user's rootless ones (named `<user>/<name>`), from Podman's own
