@@ -1,5 +1,6 @@
 // Screens, events, purchases and errors from an iPhone or iPad app, in SiteGoose.
 #if os(iOS)
+import MetricKit
 import UIKit
 import SwiftUI
 
@@ -22,7 +23,7 @@ public final class SiteGoose: NSObject {
     /// Both are in SiteGoose under Site settings → Installation → Mobile apps,
     /// where the app's bundle ID must be listed first.
     ///
-    /// - errors: exceptions that close the app are reported by themselves.
+    /// - errors: crashes are reported by themselves.
     /// - debug: what goes wrong is written to Xcode's console. nil: in debug builds.
     public static func start(siteId: String, endpoint: String, appId: String? = nil, appVersion: String? = nil, errors: Bool = true, debug: Bool? = nil) {
         let phone = ApplePhone(debug: debug ?? isDebugBuild)
@@ -45,7 +46,14 @@ public final class SiteGoose: NSObject {
                 phone.post { client.inFront(true) }
             }
         }
-        if errors { catchExceptions() }
+        if errors {
+            catchExceptions()
+            if #available(iOS 14.0, *) {
+                let reader = CrashReader { crash in phone.post { client.reportCrash(crash) } }
+                crashReader = reader // MetricKit doesn't keep it
+                MXMetricManager.shared.add(reader)
+            }
+        }
     }
 
     /// For Objective-C, which has no default values.
@@ -146,8 +154,11 @@ public final class SiteGoose: NSObject {
         phone.post { client.inFront(false, done: end) }
     }
 
+    private static var crashReader: NSObject?
+
     // Objective-C exceptions, which most of Apple's own classes raise. A Swift
-    // trap (a forced nil, an index out of range) stops the app without passing here.
+    // trap (a forced nil, an index out of range) stops the app without passing
+    // here: CrashReader gets those.
     private static var previousHandler: (@convention(c) (NSException) -> Void)?
     private static func catchExceptions() {
         previousHandler = NSGetUncaughtExceptionHandler()
@@ -177,6 +188,24 @@ public final class SiteGoose: NSObject {
         #else
         return false
         #endif
+    }
+}
+
+/// Apple's own report of a crash, handed over on the app's next start (iOS 15;
+/// within a day on iOS 14). Real iPhones only: the simulator has none.
+@available(iOS 14.0, *)
+private final class CrashReader: NSObject, MXMetricManagerSubscriber {
+    private let found: (CrashReport) -> Void
+
+    init(_ found: @escaping (CrashReport) -> Void) { self.found = found }
+
+    func didReceive(_ payloads: [MXMetricPayload]) {}
+
+    func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        let app = Bundle.main.infoDictionary?["CFBundleExecutable"] as? String ?? ""
+        for crash in payloads.flatMap({ $0.crashDiagnostics ?? [] }) {
+            if let report = CrashReport(crash.jsonRepresentation(), app: app, skipAborts: true) { found(report) }
+        }
     }
 }
 

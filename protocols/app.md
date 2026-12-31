@@ -37,7 +37,7 @@ is skipped and the rest are kept.
 | `event` | `name`; `label`, `value`, `variant`, `amount`, `currency`, `properties` | `analytics_events` |
 | `event` named `purchase` | also `transaction_id`, `coupon`, `subtotal`, `discount`, `shipping`, `tax`, `items` | `analytics_orders` as well |
 | `engagement` | `engaged_ms`: time in front since the last one, at most 30 minutes | `analytics_engagement` |
-| `error` | `message`, `error_type`, `stack`, `kind` (`error`, `rejection`, `handled`), `breadcrumbs` `[{ type, text, ms }]` | `analytics_errors` |
+| `error` | `message`, `error_type`, `stack`, `kind` (`error`, `rejection`, `handled`), `breadcrumbs` `[{ type, text, ms }]`; `file` and `func` when the stack has no readable frame | `analytics_errors` |
 | `identify` | `user_id` (never an email), `traits`. Only after consent | `analytics_identities` |
 
 `screen` on any event is the open screen's name. What follows `?` or `#` in it is dropped.
@@ -47,6 +47,12 @@ is skipped and the rest are kept.
 `at` and `sent_at` are both the phone's clock, which may be wrong, so only the
 time between them is used: an event happened that long before it arrived. More
 than 72 hours: it is dropped.
+
+## Visits
+
+A `session_id` ends when the app is closed. The collector gives a session that
+starts within 30 minutes of the same visitor's last event that visit's ID, so
+one visit has one `session_id` in every table. This needs Redis.
 
 ## Answers, and what a client does
 
@@ -69,4 +75,5 @@ lost answer is not stored twice.
   the events not yet sent. Taking consent back removes both.
 - At most 1,000 events wait, the oldest dropped first.
 - At most 10 errors a screen.
+- A crash sends the time on the open screen before it.
 - It never throws into the app, and never blocks it.

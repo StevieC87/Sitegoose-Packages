@@ -122,7 +122,7 @@ final class Client {
             return
         }
         touch()
-        push(details.merging(["type": "event", "name": text]) { _, ours in ours })
+        push(details.merging(["type": "event", "name": text, "screen": screen ?? "Home"]) { _, ours in ours })
         crumb("note", text)
     }
 
@@ -150,6 +150,8 @@ final class Client {
         screenErrors += 1
         if screenErrors > Client.errorsPerScreen && kind != "error" { return }
         touch()
+        // The app is closing: the time on this screen has no later moment to go.
+        if kind == "error" { countEngaged() }
         let now = phone.now()
         push([
             "type": "error",
@@ -158,6 +160,18 @@ final class Client {
             "error_type": type,
             "stack": String(stack.prefix(4000)),
             "breadcrumbs": crumbs.map { ["type": $0.type, "text": $0.text, "ms": milliseconds(now.timeIntervalSince($0.at))] as JSON },
+        ])
+    }
+
+    /// A crash of an earlier run, which Apple hands over on the next start. What
+    /// was open then isn't known, and it isn't the screen that is open now.
+    func reportCrash(_ crash: CrashReport) {
+        guard enabled else { return }
+        touch()
+        push([
+            "type": "error", "kind": "error", "screen": "Previous run",
+            "message": String(crash.message.prefix(500)), "error_type": crash.type, "stack": String(crash.stack.prefix(4000)),
+            "file": crash.file, "func": crash.place,
         ])
     }
 
@@ -249,7 +263,7 @@ final class Client {
     }
 
     private func push(_ event: JSON) {
-        queue.append(event.merging(["id": uuid(), "session_id": session, "at": iso.string(from: phone.now()), "screen": screen ?? "Home"]) { _, ours in ours })
+        queue.append(event.merging(["id": uuid(), "session_id": session, "at": iso.string(from: phone.now()), "screen": event["screen"] ?? screen ?? "Home"]) { _, ours in ours })
         if queue.count > Client.queueMax { queue.removeFirst(queue.count - Client.queueMax) }
         keepQueue()
         if queue.count >= Client.batch && phone.now() >= waitUntil { flush() } else { schedule() }

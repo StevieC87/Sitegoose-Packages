@@ -344,6 +344,18 @@ public class ClientTest {
         assertEquals("java.lang.NullPointerException error", errors.get(10).getString("message") + " " + errors.get(10).getString("kind"));
     }
 
+    @Test public void aCrashTakesTheTimeOnItsScreenWithIt() throws JSONException {
+        Fake it = new Fake();
+        it.client.screen("Cart", null);
+        it.time += 7000;
+        it.client.captureError(new IllegalStateException(), "handled");
+        it.client.captureError(new NullPointerException(), "error");
+        it.client.flush(null);
+        it.settle();
+        assertEquals(1, it.events("engagement").size());
+        assertEquals(7000, it.events("engagement").get(0).getInt("engaged_ms"));
+    }
+
     @Test public void aLongStackKeepsItsCause() throws JSONException {
         Throwable cause = new IllegalArgumentException("the real one");
         Throwable error = cause;

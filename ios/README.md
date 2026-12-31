@@ -70,10 +70,14 @@ Send the errors you catch:
 do { try pay() } catch { SiteGoose.captureError(error) }
 ```
 
-Objective-C exceptions that close the app are reported by themselves
-(`errors: false` in `start` turns that off). Swift's own crashes, such as a
-forced `nil` or an index out of range, aren't seen: Apple shows those in Xcode
-under **Window → Organizer → Crashes**.
+Crashes are reported by themselves (`errors: false` in `start` turns that off):
+
+- An Objective-C exception is sent as it happens, with what came just before it.
+- Swift's own crashes, such as a forced `nil` or an index out of range, come
+  from Apple's crash report, which iOS hands over the next time the app starts
+  (iOS 14 and later, on a real iPhone: the simulator makes none). They name your
+  app and a place in it, such as `Shop + 0x1a2c`. To get the line, with the
+  dSYM of that version: `atos -o Shop.app.dSYM -arch arm64 -offset 0x1a2c`.
 
 ## Consent
 

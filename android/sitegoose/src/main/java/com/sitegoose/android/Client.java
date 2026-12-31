@@ -186,6 +186,8 @@ final class Client {
             screenErrors++;
             if (screenErrors > ERRORS_PER_SCREEN && !crash) return;
             touch(false);
+            // The app is closing: the time on this screen has no later moment to go.
+            if (crash) countEngaged();
             long now = phone.now();
             JSONArray before = new JSONArray();
             for (Crumb crumb : crumbs) {

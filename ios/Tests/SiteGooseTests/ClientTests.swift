@@ -263,6 +263,57 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(errors[10].text("stack")?.count, 4000)
     }
 
+    func testACrashTakesTheTimeOnItsScreenWithIt() {
+        let store = Fake.Store()
+        let it = Fake(store)
+        it.client.setConsent(true)
+        it.client.screen("Cart", title: nil)
+        it.time += 7
+        it.client.captureError(type: "Handled", message: "", stack: "", kind: "handled")
+        it.client.captureError(type: "NSRangeException", message: "", stack: "", kind: "error")
+        it.client.keepNow()
+        XCTAssertEqual(it.kept!.map { $0.text("type") }, ["screen", "error", "engagement", "error"])
+        XCTAssertEqual(it.kept![2].number("engaged_ms"), 7000)
+    }
+
+    private func appleReport(signal: Int, _ binaries: [String]) -> Data {
+        var frame: JSON?
+        for (index, binary) in binaries.enumerated().reversed() {
+            var one: JSON = ["binaryName": binary, "offsetIntoBinaryTextSegment": 4096 + index, "address": 74565, "sampleCount": 1]
+            if let inner = frame { one["subFrames"] = [inner] }
+            frame = one
+        }
+        let json: JSON = [
+            "diagnosticMetaData": ["signal": signal, "exceptionType": 6, "appVersion": "2.0", "appBuildVersion": "14", "osVersion": "iPhone OS 19.1 (23B1)"],
+            "callStackTree": ["callStackPerThread": true, "callStacks": [
+                ["threadAttributed": false, "callStackRootFrames": [["binaryName": "libsystem", "offsetIntoBinaryTextSegment": 1]]],
+                ["threadAttributed": true, "callStackRootFrames": [frame!]],
+            ]],
+        ]
+        return try! JSONSerialization.data(withJSONObject: json)
+    }
+
+    func testApplesReportOfASwiftCrashGoesWithTheNextStart() {
+        let crash = CrashReport(appleReport(signal: 5, ["libswiftCore.dylib", "Shop", "SwiftUI"]), app: "Shop", skipAborts: true)!
+        let it = Fake()
+        it.client.screen("Home", title: nil)
+        it.client.reportCrash(crash)
+        it.flush()
+        XCTAssertEqual(it.seen, ["screen:Home", "error:Previous run"])
+        let error = it.events[1]
+        XCTAssertEqual([error.text("error_type"), error.text("kind"), error.text("file"), error.text("func")], ["SIGTRAP", "error", "Shop", "0x1001"])
+        XCTAssertEqual(error.text("message"), "The app crashed in Shop at 0x1001")
+        XCTAssertEqual(error.text("stack"), "App version 2.0 (14)\niPhone OS 19.1 (23B1)\n0  libswiftCore.dylib + 0x1000\n1  Shop + 0x1001\n2  SwiftUI + 0x1002")
+        XCTAssertEqual(it.sessions.count, 1)
+    }
+
+    func testAnExceptionIsNotReportedTwiceAndAnUnreadableReportNotAtAll() {
+        XCTAssertNil(CrashReport(appleReport(signal: 6, ["Shop"]), app: "Shop", skipAborts: true))
+        XCTAssertNotNil(CrashReport(appleReport(signal: 6, ["Shop"]), app: "Shop", skipAborts: false))
+        XCTAssertNil(CrashReport(Data("{}".utf8), app: "Shop", skipAborts: true))
+        XCTAssertNil(CrashReport(Data("no".utf8), app: "Shop", skipAborts: true))
+    }
+
     func testAPropertyThatCannotBeSentCostsThatEventAndNoOther() {
         let it = Fake()
         it.client.screen("Home", title: nil)
