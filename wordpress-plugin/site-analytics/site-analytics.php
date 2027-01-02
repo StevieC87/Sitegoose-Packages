@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Site Analytics
  * Description: Your analytics in WordPress: the tracker served from your own domain so ad blockers don't hide visitors, WooCommerce orders sent from your server, a firewall, error monitoring, server speed, file monitoring and a check of your plugins for known security holes. Settings → Site Analytics.
- * Version: 2.5.9
+ * Version: 2.6.0
  * Requires at least: 5.6
  * Requires PHP: 7.4
  * License: MIT
@@ -15,6 +15,7 @@
 //   ID so orders and logins link to the visit.
 // - WooCommerce: each paid order as a "purchase" from the server (order
 //   number as transaction_id, so a browser-sent copy counts once), refunds.
+//   Optional: product views, added to cart and checkout started, by product.
 // - Firewall, errors, logins (identify): through the Platform.
 // - File monitoring: the site's files against the accepted version, hourly from WP-Cron.
 // - Software inventory: core, plugin, theme and PHP versions, daily from WP-Cron.
@@ -83,6 +84,10 @@ function site_analytics_platform_settings()
         'identify' => '1',
         // Serve the tracker from this site's domain, past ad blockers.
         'proxy' => '1',
+        // Product views, added to cart and checkout started. Each is an event
+        // of the site's plan, so a site that was set up before this existed
+        // keeps it off until someone ticks it; a new one starts with it on.
+        'shop' => $saved ? '0' : '1',
     ));
 }
 
@@ -890,6 +895,64 @@ add_action('woocommerce_order_refunded', function ($order_id, $refund_id) {
         'event_uid' => 'refund-' . $refund_id,
         'items' => site_analytics_platform_order_items($refund),
     ), (string) $order->get_meta('_analytics_session_id'));
+}, 10, 2);
+
+// The steps before an order, for the Shop report's products: viewed, added to
+// cart, started checkout. A product is its own name, without the variation, as
+// on its page; an order's "Hoodie - Blue" is matched to "Hoodie" in the report.
+function site_analytics_shop_steps()
+{
+    return site_analytics_platform_settings()['shop'] === '1' && function_exists('wc_get_product')
+        && apply_filters('site_analytics_enabled', true);
+}
+
+// Views and checkouts are sent by the page, so they work on cached pages and
+// belong to the visit the tracker counts. The call waits for the tracker.
+add_action('wp_footer', function () {
+    if (!site_analytics_shop_steps() || is_customize_preview() || is_preview()) {
+        return;
+    }
+    $sends = array();
+    if (is_product()) {
+        // The same page again after its "Add to cart" form was sent: seen already.
+        $product = isset($_POST['add-to-cart']) ? null : wc_get_product(get_queried_object_id());
+        if ($product) {
+            $sends[] = array('view_item', $product->get_name());
+        }
+    } elseif (is_checkout() && !is_wc_endpoint_url() && WC()->cart) {
+        foreach (WC()->cart->get_cart() as $line) {
+            $product = wc_get_product($line['product_id']);
+            if ($product && count($sends) < 20) {
+                $sends[$product->get_id()] = array('begin_checkout', $product->get_name());
+            }
+        }
+    }
+    if (!$sends) {
+        return;
+    }
+    $script = '(function(a,s){if(!a.track){a.q=a.q||[];a.track=function(){a.q.push(["track",[].slice.call(arguments)]);};}'
+        . 's.forEach(function(e){a.track(e[0],{item:e[1]});});})(window.analytics=window.analytics||{},'
+        . wp_json_encode(array_values($sends), JSON_HEX_TAG | JSON_HEX_AMP) . ');';
+    if (function_exists('wp_print_inline_script_tag')) {
+        wp_print_inline_script_tag($script, site_analytics_platform_script_attrs());
+    } else {
+        echo "<script>\n" . $script . "\n</script>\n";
+    }
+}, 20);
+
+// Added to cart comes from the server, so it covers every kind of button (a
+// form, a shop page's quick add, a block). Only with the visit it belongs to:
+// without one it is a bot following an ?add-to-cart= link, or a visitor whose
+// tracker never ran.
+add_action('woocommerce_add_to_cart', function ($key, $product_id) {
+    $session = AnalyticsPlatform\Platform::sessionIdFromRequest();
+    if ($session === '' || !site_analytics_shop_steps()) {
+        return;
+    }
+    $product = wc_get_product($product_id);
+    if ($product) {
+        site_analytics_platform()->track('add_to_cart', array('event_label' => mb_substr($product->get_name(), 0, 200)), $session);
+    }
 }, 10, 2);
 
 // ---- Server speed: route names ----------------------------------------------------
@@ -1866,6 +1929,10 @@ function site_analytics_platform_save()
     $settings['tracker'] = isset($_POST['tracker']) ? '1' : '0';
     $settings['identify'] = isset($_POST['identify']) ? '1' : '0';
     $settings['proxy'] = isset($_POST['proxy']) ? '1' : '0';
+    // The box is only on the page while WooCommerce is active.
+    if (isset($_POST['shop_shown'])) {
+        $settings['shop'] = isset($_POST['shop']) ? '1' : '0';
+    }
     update_option(SITE_ANALYTICS_OPTION, $settings, true);
     site_analytics_tracker_release_check();
     $platform = site_analytics_platform_make($settings);
@@ -1973,6 +2040,9 @@ function site_analytics_platform_page()
         $cards[] = $ready
             ? array('WooCommerce orders', 'on', 'On', 'Paid orders and refunds sent from your server.')
             : array('WooCommerce orders', 'warn', 'Needs the site secret', '');
+        $cards[] = $settings['shop'] === '1'
+            ? array('Shop steps', $ready ? 'on' : 'warn', $ready ? 'On' : 'Added to cart needs the site secret', 'Product views, added to cart and checkout started.')
+            : array('Shop steps', 'off', 'Off', 'Turn them on under Tracking to see where each product loses buyers.');
     }
     if (!$status) {
         $cards[] = $ready
@@ -2162,6 +2232,17 @@ function site_analytics_platform_page()
                         <th scope="row">Logins</th>
                         <td><label><input type="checkbox" name="identify" value="1" <?php checked($settings['identify'], '1'); ?>> Link visits to the WordPress user who logs in (their user ID only)</label></td>
                     </tr>
+                    <?php if (class_exists('WooCommerce')) : ?>
+                    <tr>
+                        <th scope="row">Shop steps</th>
+                        <td>
+                            <input type="hidden" name="shop_shown" value="1">
+                            <label><input type="checkbox" name="shop" value="1" <?php checked($settings['shop'], '1'); ?>> Send product views, added to cart and checkout started, so the Shop report shows where each product loses buyers</label>
+                            <p class="description">Each one counts as an event of your plan: one for every product page viewed, every item added to the cart, and every product in the cart at checkout.
+                                If you added our code for these steps to your theme, remove it first, or they are sent twice.</p>
+                        </td>
+                    </tr>
+                    <?php endif; ?>
                 </table>
             </div>
 

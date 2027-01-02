@@ -1,7 +1,7 @@
 === Site Analytics ===
 Requires at least: 5.6
 Requires PHP: 7.4
-Stable tag: 2.5.9
+Stable tag: 2.6.0
 License: MIT
 
 Your analytics in WordPress: the tracker, WooCommerce orders sent from your server, a firewall, error monitoring and logins.
@@ -11,6 +11,7 @@ Your analytics in WordPress: the tracker, WooCommerce orders sent from your serv
 * **Tracker:** added to every page for you, locked to one version by its fingerprint (an integrity hash), so the browser runs that file and nothing else, even if someone took over the server it comes from. New versions come in on their own within a day, and only when they carry our signature, made with a key that is never on a server.
 * **Ad blockers:** the tracker is served from your own domain, so blockers have no address or name of ours to recognise and your visitors are counted. Nothing to set up: the plugin is already running on your domain, so it does the forwarding itself. If it can't on your server, it says so and loads the tracker from us instead.
 * **WooCommerce:** each paid order is sent from your server as a purchase, with the order number, total, currency, coupon and first product, linked to the visit. Refunds too. Ad blockers can't stop it.
+* **Shop steps:** product views, added to cart and checkout started, by product, so the Shop report shows where each one loses buyers. On for a new install; after an update, tick it under Settings → Site Analytics. Each one counts as an event of your plan.
 * **Firewall:** block addresses and ranges, rate-limit visitors, and turn away known criminal networks (Spamhaus DROP) and addresses other sites reported. Start in monitor mode.
 * **Attack patterns:** besides blocking addresses, the firewall checks every request against the attack patterns your dashboard sends — path traversal, PHP in the uploads folder, known web shell names, scanners that name themselves, SQL in a parameter — so an attack is turned away before WordPress runs the plugin it aims at. A plugin with a known hole stays safe until you update it. Patterns a real visitor might trip only watch until you promote them (Security → Firewall → Attack patterns).
 * **Browser check:** with flood protection's browser check on in your dashboard (paid plans), a visitor's first page each day is a small page that sets a cookie with JavaScript and reloads into your site. It stops cheap floods — scripts that fetch your pages without running JavaScript — not a real or headless browser, and it doesn't protect forms or logins. Only page loads are checked: never a form or login post, ajax, the REST API, WP-Cron, feeds read without asking for a web page, the paths your dashboard skips, your allowed addresses, or the search engines' and AI crawlers' published addresses. Logged-in users see it too (one reload a day): the check runs before WordPress knows who is logged in. Pages a caching plugin serves before WordPress loads aren't checked. The cookie, `__sg_pass`, holds a day number and a signature of the visitor's address, lasts a day and identifies no one: it is strictly necessary for security, so it needs no consent.
